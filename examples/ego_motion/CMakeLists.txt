@@ -24,6 +24,6 @@ install(FILES "$<TARGET_FILE_DIR:motion-candidate>/motion.manifest" DESTINATION 
 install(PROGRAMS compare.sh DESTINATION bin)
 install(PROGRAMS "${SHADOWDEPLOY_SOURCE}/examples/run_comparison.sh" DESTINATION share/shadowdeploy)
 install(FILES profile.conf DESTINATION share/shadowdeploy/ego_motion)
-install(FILES motion-fields.json encode_trace.py "${SHADOWDEPLOY_SOURCE}/tools/comparison_report.py"
+install(FILES motion-fields.json encode_trace.py stack_trace.py "${SHADOWDEPLOY_SOURCE}/tools/comparison_report.py"
         "${SHADOWDEPLOY_SOURCE}/tools/verify_output_receipts.py" "${SHADOWDEPLOY_SOURCE}/tools/verify_qnx_logs.py"
         DESTINATION host)
