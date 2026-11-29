@@ -32,6 +32,9 @@ class ProcessIntegration(unittest.TestCase):
         ticks = [row for row in rows if row["type"] == "sample"]
         self.assertEqual([row["sequence"] for row in ticks], list(range(1, len(ticks) + 1)))
         self.assertEqual(rows[0]["release_policy"], "guarded-fixed-grid")
+        self.assertEqual(rows[0]["guarded_release_proof"], 1)
+        self.assertIsNone(ticks[0]["previous_work_completed_offset_ns"])
+        self.assertTrue(all(type(tick["previous_work_completed_offset_ns"]) is int for tick in ticks[1:]))
         self.assertEqual(rows[-1]["phase"], expected_phase)
         self.assertIn(expected_event, [row["event"] for row in ticks])
         self.assertEqual(rows[-1]["outputs"], sum(row["output"] is not None for row in ticks))

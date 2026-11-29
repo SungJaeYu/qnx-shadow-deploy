@@ -44,9 +44,13 @@ class LiveRangeTest(unittest.TestCase):
                     meta = json.loads(broker.stdout.readline())
                     self.assertEqual(meta["input_source"], "live-range-mm")
                     self.assertEqual(meta["release_policy"], "acquisition-relative")
+                    self.assertNotIn("guarded_release_proof", meta)
                     produce(writer)
                     events, errors = broker.communicate(timeout=4)
-                    return (broker.returncode, [json.loads(line) for line in events.splitlines()],
+                    rows = [json.loads(line) for line in events.splitlines()]
+                    for row in rows:
+                        self.assertNotIn("previous_work_completed_offset_ns", row)
+                    return (broker.returncode, rows,
                             errors.decode(), [json.loads(line) for line in output])
                 finally:
                     if broker.poll() is None:

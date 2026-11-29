@@ -103,6 +103,69 @@ class Pipeline(unittest.TestCase):
         with self.assertRaises(TraceValidationError):
             validate_continuity(metadata, dict(summary, max_selected_interval_ms=None), ticks)
 
+    def test_guarded_release_proof(self):
+        metadata = dict(period_ms=10, deadline_ms=5, requested_inputs=2,
+                        release_policy="guarded-fixed-grid", guarded_release_proof=1)
+        ticks = [
+            dict(nominal_slot=0, acquired_offset_ns=1_000_000, decision_offset_ns=2_000_000,
+                 scheduled_release_offset_ns=0, previous_work_completed_offset_ns=None,
+                 release_lateness_ms=1, nominal_slot_lateness_ms=1, nominal_grid_lateness_ms=1,
+                 skipped_nominal_slots=0, acquisition_interval_ms=None, output=10, time_s=.001,
+                 decision_latency_ms=1, publication_miss=False),
+            dict(nominal_slot=1, acquired_offset_ns=13_000_000, decision_offset_ns=14_000_000,
+                 scheduled_release_offset_ns=10_000_000, previous_work_completed_offset_ns=3_000_000,
+                 release_lateness_ms=3, nominal_slot_lateness_ms=3, nominal_grid_lateness_ms=3,
+                 skipped_nominal_slots=0, acquisition_interval_ms=12, output=10, time_s=.013,
+                 decision_latency_ms=1, publication_miss=False),
+        ]
+        summary = dict(outputs=2, missing_outputs=0, publication_misses=0, requested_inputs=2,
+                       acquired_inputs=2, unprocessed_inputs=0, selected_outputs=2,
+                       missing_selected_outputs=0, decision_deadline_misses=0, last_nominal_slot=1,
+                       initial_unoccupied_slots=0, skipped_nominal_slots=0,
+                       max_acquisition_interval_ms=12, max_nominal_slot_lateness_ms=3,
+                       max_nominal_grid_lateness_ms=3, max_scheduling_lateness_ms=3,
+                       max_selected_interval_ms=12, effective_selected_rate_hz=1000 / 12,
+                       external_delivery="unmeasured")
+        self.assertTrue(validate_continuity(metadata, summary, ticks))
+
+        delayed = deepcopy(ticks)
+        delayed[1].update(previous_work_completed_offset_ns=12_000_000,
+                          scheduled_release_offset_ns=12_000_000, release_lateness_ms=1)
+        self.assertTrue(validate_continuity(metadata, dict(summary, max_scheduling_lateness_ms=1), delayed))
+
+        spaced = deepcopy(ticks)
+        spaced[0].update(acquired_offset_ns=8_000_000, decision_offset_ns=9_000_000,
+                         release_lateness_ms=8, nominal_slot_lateness_ms=8,
+                         nominal_grid_lateness_ms=8, time_s=.008)
+        spaced[1].update(previous_work_completed_offset_ns=10_000_000,
+                         scheduled_release_offset_ns=13_000_000, release_lateness_ms=0,
+                         acquisition_interval_ms=5)
+        spaced_summary = dict(summary, max_scheduling_lateness_ms=8, max_nominal_slot_lateness_ms=8,
+                              max_nominal_grid_lateness_ms=8, max_acquisition_interval_ms=5,
+                              max_selected_interval_ms=5, effective_selected_rate_hz=200)
+        self.assertTrue(validate_continuity(metadata, spaced_summary, spaced))
+
+        rebased = deepcopy(delayed)
+        rebased[1]["previous_work_completed_offset_ns"] = 3_000_000
+        with self.assertRaisesRegex(TraceValidationError, "guarded release target"):
+            validate_continuity(metadata, dict(summary, max_scheduling_lateness_ms=1), rebased)
+
+        for index, proof in ((0, 0), (1, None), (1, False), (1, 1_999_999), (1, 10_000_001)):
+            with self.subTest(index=index, proof=proof), self.assertRaises(TraceValidationError):
+                invalid = deepcopy(ticks)
+                invalid[index]["previous_work_completed_offset_ns"] = proof
+                validate_continuity(metadata, summary, invalid)
+        for index in range(2):
+            with self.subTest(index=index), self.assertRaises(TraceValidationError):
+                invalid = deepcopy(ticks)
+                del invalid[index]["previous_work_completed_offset_ns"]
+                validate_continuity(metadata, summary, invalid)
+        for invalid_meta in (dict(metadata, guarded_release_proof=True),
+                             dict(metadata, release_policy="acquisition-relative"),
+                             {key: value for key, value in metadata.items() if key != "guarded_release_proof"}):
+            with self.subTest(meta=invalid_meta), self.assertRaises(TraceValidationError):
+                validate_continuity(invalid_meta, summary, ticks)
+
     def test_watchdog_precedes_partial_status(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

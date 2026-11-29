@@ -592,6 +592,9 @@ int main(int argc, char** argv) {
         out << ",\"producer_run_id\":\"" << producer_run_id << "\"";
         out << ",\"requested_inputs\":" << samples
             << ",\"release_policy\":\"" << (range_input ? "acquisition-relative" : "guarded-fixed-grid") << '\"';
+        if (!range_input) {
+            out << ",\"guarded_release_proof\":1";
+        }
         if (qnx_guest_profile) out << ",\"candidate_launch_profile\":\"qnx-guest-16-mib\"";
         if (!trace.empty()) out << ",\"input_source\":\"sensor-trace-mm\"";
         if (range_input) out << ",\"input_source\":\"live-range-mm\"";
@@ -600,6 +603,7 @@ int main(int argc, char** argv) {
         const char* input_error = nullptr;
         auto start = monotonic_ns();
         auto next_release = start;
+        auto previous_work_completed_ns = start;
         ServiceContinuity continuity(start, contract.period_ns);
         unsigned worker_retirement_samples = 0;
         std::uint64_t max_worker_retirement_ns = 0;
@@ -797,8 +801,16 @@ int main(int argc, char** argv) {
                       << ",\"skipped_nominal_slots\":" << timing.skipped_slots
                       << ",\"acquired_offset_ns\":" << sample.acquired_ns - start
                       << ",\"scheduled_release_offset_ns\":" << next_release - start
-                      << ",\"decision_offset_ns\":" << selected_ns - start
-                      << ",\"release_lateness_ms\":";
+                      << ",\"decision_offset_ns\":" << selected_ns - start;
+            if (!range_input) {
+                out << ",\"previous_work_completed_offset_ns\":";
+                if (i == 1) {
+                    out << "null";
+                } else {
+                    out << previous_work_completed_ns - start;
+                }
+            }
+            out << ",\"release_lateness_ms\":";
             milliseconds(out, timing.scheduling_lateness_ns);
             out << ",\"nominal_slot_lateness_ms\":";
             milliseconds(out, timing.nominal_lateness_ns);
@@ -830,10 +842,10 @@ int main(int argc, char** argv) {
             }
             finish_hook();
             if (supervisor.phase() == Phase::failed) break;
-            const auto work_completed = monotonic_ns();
+            previous_work_completed_ns = monotonic_ns();
             next_release = range_input
-                ? next_live_read_ns(sample.acquired_ns, work_completed, contract.period_ns)
-                : next_grid_release_ns(start, sample.acquired_ns, work_completed, contract.period_ns);
+                ? next_live_read_ns(sample.acquired_ns, previous_work_completed_ns, contract.period_ns)
+                : next_grid_release_ns(start, sample.acquired_ns, previous_work_completed_ns, contract.period_ns);
         }
         if (control) {
             stager.reset();

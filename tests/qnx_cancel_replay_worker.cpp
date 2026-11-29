@@ -294,10 +294,16 @@ int main(int argc, char** argv) {
     for (;;) {
         shadow::Sample sample{};
         struct _msg_info info{};
-        const int rcvid = MsgReceive(hello.channel, &sample, sizeof(sample), &info);
-        if (rcvid == -1 && errno == EINTR) continue;
-        if (rcvid < 0) return 1;
-        if (rcvid == 0) continue;
+        const rcvid_t rcvid = MsgReceive(hello.channel, &sample, sizeof(sample), &info);
+        if (rcvid == -1 && errno == EINTR) {
+            continue;
+        }
+        if (rcvid < 0) {
+            return 1;
+        }
+        if (rcvid == 0) {
+            continue;
+        }
         if (info.msglen != static_cast<decltype(info.msglen)>(sizeof(sample)) ||
             info.srcmsglen != static_cast<decltype(info.srcmsglen)>(sizeof(sample)) ||
             info.dstmsglen != static_cast<decltype(info.dstmsglen)>(sizeof(shadow::NativeEstimateReply)) ||
@@ -306,7 +312,7 @@ int main(int argc, char** argv) {
             return 1;
         }
 
-        const auto received = shadow::monotonic_ns();
+        const auto received_ns = shadow::monotonic_ns();
         ++received_samples;
         const bool gated = (scenario == "replay-gated" && received_samples == 1) ||
                            (scenario == "handoff-gated" && received_samples == 17) ||
@@ -316,13 +322,13 @@ int main(int argc, char** argv) {
             receipt << "received pid=" << getpid() << " sender_pid=" << info.pid
                     << " sequence=" << sample.sequence
                     << " acquired_ns=" << sample.acquired_ns << " rcvid=" << rcvid
-                    << " time_ns=" << received;
+                    << " time_ns=" << received_ns;
             const auto receipt_line = receipt.str();
             witness << receipt_line << std::endl;
-            const auto gate_deadline = scenario == "live-near"
-                ? sample.acquired_ns + 337500000ULL : received + 300000000ULL;
+            const auto gate_deadline_ns = scenario == "live-near"
+                ? sample.acquired_ns + 337500000ULL : received_ns + 300000000ULL;
             for (;;) {
-                if (shadow::monotonic_ns() >= gate_deadline) {
+                if (shadow::monotonic_ns() >= gate_deadline_ns) {
                     std::cerr << "cancel fixture reply gate expired\n";
                     return 1;
                 }
