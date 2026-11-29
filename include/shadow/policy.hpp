@@ -27,6 +27,7 @@ struct Contract {
     unsigned residual_excess_samples = 5;
     bool residual_demo_lag = true;
     ApplicationContract application;
+    bool observe_only = false;
 };
 enum class Phase { idle, warming, shadowing, probation, finalizing, committed, rejected, rolled_back, failed };
 enum class Source { none, baseline, candidate };
@@ -72,12 +73,16 @@ public:
     bool application_promotion_ready() const {
         return !contract_.application.id.empty() && qualified_ >= contract_.qualification_samples;
     }
+    bool comparison_eligible() const { return eligible_ && phase_ == Phase::shadowing; }
     Phase phase() const { return phase_; }
     bool needs_baseline() const { return phase_ != Phase::committed && phase_ != Phase::failed; }
     bool needs_candidate() const {
         return phase_ == Phase::shadowing || phase_ == Phase::probation || phase_ == Phase::finalizing || phase_ == Phase::committed;
     }
 private:
+    void advance_shadow(const ServiceSample&, const ServiceEstimate& baseline, const ServiceEstimate& candidate,
+                        const std::optional<ServiceEstimate>& previous, std::uint64_t interval_ns, Decision&);
+    std::optional<ServiceEstimate> pending_previous_output_;
     Contract contract_;
     bool durable_ = false;
     Phase phase_ = Phase::shadowing;
@@ -89,6 +94,7 @@ private:
     std::optional<ServiceEstimate> last_baseline_, last_candidate_, last_output_;
     PositionResidualMonitor baseline_residual_, candidate_residual_;
     Source last_source_ = Source::none;
+    bool eligible_ = false;
     bool cancel_requested_ = false;
     std::string pending_event_, pending_reason_;
 };

@@ -67,3 +67,9 @@ to see all six outputs. A deadline failure is a separate outcome. Use a
 representative acquisition trace and the service's actual timing budget when
 validating a field profile. This procedure checks the broker's policy using
 recorded or synthetic positions.
+
+## Observe a candidate
+
+Set `deployment=observe` to keep the incumbent as the sole output owner. Stage a candidate using a manifest or the stdin control channel. The broker emits `candidate_eligible` on qualification, continues checking the candidate and can reject it on a later sample. It writes the incumbent output before collecting the candidate result. The collection and shared CPU time can still affect the next input. Cancellation discards the current comparison. A subsequent stage starts a new qualification window.
+
+The summary carries `comparison_verdict`. The host report checks independent receiver receipts and flags incomplete runs. The [vehicle and robot guide](field-comparison.md) includes a live read-only integration and the measured replay commands.

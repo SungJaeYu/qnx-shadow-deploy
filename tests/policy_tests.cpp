@@ -20,6 +20,33 @@ Contract quick() { Contract c; c.qualification_samples = 2; c.probation_samples 
 Decision tick(Supervisor& g, unsigned i) { auto s = sample(i); return g.step(s, ok(s), ok(s)); }
 int main() {
     const std::vector<std::pair<std::string, std::function<void()>>> tests{
+        {"observation remains incumbent-owned through qualification, fault, cancellation and retry", [] {
+            auto contract = quick(); contract.observe_only = true;
+            for (const auto fault : {TransportStatus::timeout, TransportStatus::disconnected}) {
+                Supervisor g(contract);
+                for (unsigned i = 1; i <= 4; ++i) {
+                    const auto s = sample(i);
+                    auto d = g.step(s, ok(s), {}, true);
+                    CHECK(d.source == Source::baseline && d.output && g.phase() == Phase::shadowing);
+                    CHECK(g.finish_pending_candidate(s, ok(s), d));
+                    CHECK((d.event == "candidate_eligible") == (i == 3));
+                    CHECK(g.comparison_eligible() == (i >= 3));
+                }
+                auto s = sample(5); auto d = g.step(s, ok(s), {}, true);
+                Observation bad; bad.status = fault;
+                CHECK(g.finish_pending_candidate(s, bad, d));
+                CHECK(d.phase == Phase::rejected && !g.comparison_eligible() && d.source == Source::baseline);
+                CHECK(g.begin_staging());
+                g.begin_shadowing(ok(s).estimate);
+                CHECK(g.request_cancel()); d = tick(g, 6);
+                CHECK(d.event == "candidate_cancelled" && d.source == Source::baseline);
+                CHECK(g.begin_staging()); g.begin_shadowing(ok(sample(6)).estimate);
+                CHECK(tick(g, 7).source == Source::baseline && !g.comparison_eligible());
+                CHECK(tick(g, 8).source == Source::baseline && !g.comparison_eligible());
+                d = tick(g, 9);
+                CHECK(d.event == "candidate_eligible" && g.comparison_eligible() && d.source == Source::baseline);
+            }
+        }},
         {"pending candidate neither qualifies nor promotes", [] {
             Supervisor g(quick());
             CHECK(tick(g, 1).phase == Phase::shadowing);

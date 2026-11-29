@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "verdict": "eligible",
+  "broker_verdict": "eligible",
+  "contract": "ego-motion-v1",
+  "decision_deadline_ms": 65,
+  "eligible_sequences": [
+    12
+  ],
+  "candidate_samples_observed": 54,
+  "skipped_nominal_slots": 11,
+  "delivery_status": "pass",
+  "requested_outputs": 60,
+  "incumbent_receipts": 60,
+  "late_receipts": 0,
+  "missing_outputs": 0,
+  "first_failure": null,
+  "type": "comparison_report",
+  "lines": [
+    "ego-motion-v1: eligible",
+    "Incumbent receipts 60/60, 0 late, 0 missing (deadline 65 ms).",
+    "Candidate observations 54. Eligible at [12]. Skipped nominal slots 11."
+  ]
+}

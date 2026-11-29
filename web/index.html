@@ -39,12 +39,13 @@
         <div><dt>Qualification</dt><dd id="qualification">20 samples</dd></div>
         <div><dt>Fallback window</dt><dd id="probation">40 samples</dd></div></dl>
       </div>
-      <div class="recording"><h2>Run evidence</h2><p>Download this run or inspect a JSONL recording from a QNX target.</p>
+      <div class="recording"><h2>Run evidence</h2><p>Open a run recording or a verified comparison report.</p>
         <button id="download" disabled>Download JSONL</button>
         <label class="file-label" for="recording">Open a recording</label><input id="recording" type="file" accept=".jsonl,.ndjson,.json">
       </div>
     </aside>
     <section class="workspace" aria-label="Runtime observations">
+      <pre id="comparison-result" aria-live="polite" hidden></pre>
       <div class="workspace-head"><div><h2>One output. Two versions.</h2><p id="backend">Start a run to inspect the execution backend.</p></div><span id="phase" class="phase">Idle</span></div>
       <div class="versions">
         <article class="version baseline"><div><h3>Baseline <span>v1</span></h3><strong id="baseline-role">Waiting</strong></div><p id="baseline-check">No samples received</p></article>

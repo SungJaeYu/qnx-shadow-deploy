@@ -9,6 +9,7 @@
 #include "shadow/process.hpp"
 #include "shadow/schedule.hpp"
 #include "shadow/staging.hpp"
+#include "shadow/trace_replay.hpp"
 #include <algorithm>
 #include <cerrno>
 #include <charconv>
@@ -32,6 +33,7 @@
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
+#include <system_error>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -585,6 +587,10 @@ int main(int argc, char** argv) {
         }
     }
     try {
+        if (argc == 4 && std::string_view(argv[1]) == "--inspect-trace")
+            return replay_trace(argv[2], argv[3], nullptr);
+        if (argc == 5 && std::string_view(argv[1]) == "--replay-trace")
+            return replay_trace(argv[2], argv[3], argv[4]);
 #if defined(__QNXNTO__) && defined(__x86_64__)
         if (argc > 1 && std::string_view(argv[1]) == qnx_candidate_exec_option) {
             if (argc != 5) throw std::invalid_argument("Invalid QNX candidate launcher arguments");
@@ -603,6 +609,7 @@ int main(int argc, char** argv) {
             const std::string option = argv[i];
             if (option == "--help") {
                 std::cout << "Usage: shadow-demo [--worker PATH] [--scenario NAME] [--samples N]\n"
+                             "  --inspect-trace PROFILE CSV | --replay-trace PROFILE CSV READY_FILE\n"
                              "  [--config PATH] (load service settings before CLI overrides)\n"
                              "  [--initialize-state] (durable mode, create a new state directory)\n"
                              "  [--period-ms N] [--deadline-ms N] [--qualify N] [--probation N]\n"
@@ -675,7 +682,10 @@ int main(int argc, char** argv) {
         const auto config = config_path.empty() ? ServiceConfig{} : read_service_config(config_path);
         const bool rolling = config.deployment != DeploymentMode::single;
         const bool durable = config.deployment == DeploymentMode::durable;
-        if (rolling && control_socket.empty()) throw std::invalid_argument("rolling deployment requires --control-socket");
+        const bool observe = config.deployment == DeploymentMode::observe;
+        if (observe && (!split_output || !control_socket.empty() || (manifest.empty() && !control_stdin)))
+            throw std::invalid_argument("observe requires --output-fd and --candidate-manifest or --control-stdin; omit --control-socket");
+        if (rolling && !observe && control_socket.empty()) throw std::invalid_argument("rolling deployment requires --control-socket");
         if (initialize_state && !durable) throw std::invalid_argument("--initialize-state requires durable deployment");
         Contract contract = config.contract;
         const auto& app = contract.application;
@@ -810,21 +820,31 @@ int main(int argc, char** argv) {
         Source active_owner = Source::none;
         unsigned hook_exit_code = 0;
         std::string hook_result;
+        bool admitted_this_sample = false;
         const auto begin_stage = [&](const std::string& path, unsigned after_sequence) {
             // An asynchronous preparation failure can reach rejected before step()
             // reports the terminal decision. Reserve the generation until that reply.
-            if ((control && control->awaiting_result()) || stager || candidate || writer || retiring.valid() ||
+            if (admitted_this_sample || (control && control->awaiting_result()) || stager || candidate || writer || retiring.valid() ||
                 generation == std::numeric_limits<unsigned>::max() || !supervisor.begin_staging())
                 return false;
+            admitted_this_sample = true;
             ++generation;
             staging_status = {};
             staging_artifact = {};
             persistence_start_failed = false;
             stage_deadline_ns = monotonic_ns() + storage_timeout_ns;
-            stager = std::make_unique<CandidateStager>(path,
-                std::vector<ServiceSample>(history.begin(), history.end()), contract, candidate_launch, generation,
-                store ? &*store : nullptr);
             control_event(telemetry, generation, after_sequence, "stage_requested", "manifest_validation_pending");
+            try {
+                stager = std::make_unique<CandidateStager>(path,
+                    std::vector<ServiceSample>(history.begin(), history.end()), contract, candidate_launch, generation,
+                    store ? &*store : nullptr);
+            } catch (const std::system_error&) {
+                supervisor.reject_staging("staging_thread_unavailable");
+                return true;  // The admitted generation receives a normal rejection on this sample.
+            } catch (const std::bad_alloc&) {
+                supervisor.reject_staging("staging_memory_unavailable");
+                return true;
+            }
             return true;
         };
         // Cleanup still owns the slot after a known outcome is reported.
@@ -881,7 +901,7 @@ int main(int argc, char** argv) {
             out << ",\"guarded_release_proof\":1";
         }
         if (rolling) {
-            out << ",\"deployment\":\"" << (durable ? "durable" : "continuous") << "\",\"incumbent\":";
+            out << ",\"deployment\":\"" << (observe ? "observe" : durable ? "durable" : "continuous") << "\",\"incumbent\":";
             artifact_json(out, &incumbent.identity);
         }
         if (qnx_guest_profile) out << ",\"candidate_launch_profile\":\"qnx-guest-16-mib\"";
@@ -898,6 +918,7 @@ int main(int argc, char** argv) {
         unsigned worker_retirement_samples = 0;
         std::uint64_t max_worker_retirement_ns = 0;
         for (unsigned i = 1; i <= samples && !interrupted; ++i) {
+            admitted_this_sample = false;
 #ifdef __APPLE__
             auto now = monotonic_ns();
             while (application_input && now < next_release && !interrupted) {
@@ -1043,8 +1064,9 @@ int main(int argc, char** argv) {
                                                       candidate_timing ? &candidate_timing->exchange : nullptr);
             }
             if (bf.valid()) b = collect(bf, baseline_timing);
-            const bool candidate_pending = split_output && !supervisor.application_promotion_ready() && supervisor.phase() == Phase::shadowing && cf.valid()
-                && cf.wait_for(std::chrono::nanoseconds::zero()) == std::future_status::timeout;
+            const bool candidate_pending = split_output && supervisor.phase() == Phase::shadowing && cf.valid()
+                && (observe || (!supervisor.application_promotion_ready() &&
+                    cf.wait_for(std::chrono::nanoseconds::zero()) == std::future_status::timeout));
             if (cf.valid() && !candidate_pending) c = collect(cf, candidate_timing);
             DurableCommit durable_commit = commit_authorized ? DurableCommit::authorized : DurableCommit::waiting;
             const char* persistence_reason = nullptr;
@@ -1140,7 +1162,7 @@ int main(int argc, char** argv) {
             if (candidate_pending) {
                 c = collect(cf, candidate_timing);
                 const bool checked = supervisor.finish_pending_candidate(sample, c, decision);
-                shadow_qualification_omitted = checked && app.id.empty();
+                shadow_qualification_omitted = checked && app.id.empty() && !observe;
                 if (shadow_qualification_omitted) ++shadow_qualification_omissions;
             }
             if (supervisor.phase() == Phase::finalizing) {
@@ -1176,21 +1198,23 @@ int main(int argc, char** argv) {
                     }
                 }
             }
-            const SampleTelemetry record{
-                sample, b, c, decision, timing, app,
-                seconds, trace.empty() && !external_input ? std::optional<double>{truth} : std::nullopt,
-                supervisor.phase(), active_owner, generation,
-                baseline ? baseline->pid() : -1, candidate ? candidate->pid() : -1,
-                start, next_release, selected_ns, previous_work_completed_ns, publication_miss,
-                external_input, split_output, shadow_qualification_omitted, output_delivered,
-                delivery_error, rolling ? &incumbent.identity : nullptr,
-                rolling ? &staging_artifact.identity : nullptr,
-            };
-            serialize_sample(out, record);
-            if (phase) phase->flush_start_ns = monotonic_ns();
-            out << "}\n";
-            telemetry.emit();
-            if (phase) phase->flush_end_ns = monotonic_ns();
+            if (!no_telemetry) {
+                const SampleTelemetry record{
+                    sample, b, c, decision, timing, app,
+                    seconds, trace.empty() && !external_input ? std::optional<double>{truth} : std::nullopt,
+                    supervisor.phase(), active_owner, generation,
+                    baseline ? baseline->pid() : -1, candidate ? candidate->pid() : -1,
+                    start, next_release, selected_ns, previous_work_completed_ns, publication_miss,
+                    external_input, split_output, shadow_qualification_omitted, output_delivered,
+                    delivery_error, rolling ? &incumbent.identity : nullptr,
+                    rolling ? &staging_artifact.identity : nullptr,
+                };
+                serialize_sample(out, record);
+                if (phase) phase->flush_start_ns = monotonic_ns();
+                out << "}\n";
+                telemetry.emit();
+                if (phase) phase->flush_end_ns = monotonic_ns();
+            }
             // Retire children after the decision. They cannot publish directly.
             if (rolling && supervisor.phase() == Phase::committed) {
                 retiring = retire_rolling(std::move(baseline), std::move(incumbent.identity.object));
@@ -1283,6 +1307,12 @@ int main(int argc, char** argv) {
         if (rolling) {
             out << ",\"incumbent\":";
             artifact_json(out, &incumbent.identity);
+        }
+        if (observe) {
+            const char* verdict = supervisor.phase() == Phase::failed || interrupted ? "incomplete" :
+                supervisor.phase() == Phase::rejected ? "rejected" :
+                supervisor.comparison_eligible() ? "eligible" : "insufficient_evidence";
+            out << ",\"comparison_verdict\":\"" << verdict << '"';
         }
         if (external_input) {
             out << ",\"input_error\":";

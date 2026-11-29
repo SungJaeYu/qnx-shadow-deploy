@@ -3,7 +3,7 @@
 #include "shadow/worker_arguments.hpp"
 
 namespace shadow {
-enum class DeploymentMode { single, continuous, durable };
+enum class DeploymentMode { single, continuous, durable, observe };
 struct ServiceConfig {
     Contract contract;
     DeploymentMode deployment = DeploymentMode::single;
