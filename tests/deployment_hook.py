@@ -65,8 +65,10 @@ class DeploymentHook(unittest.TestCase):
             process.kill()
             process.wait(timeout=3)
 
-    def wait_for(self, condition):
+    def wait_for(self, condition, *, broker=None):
         deadline = time.monotonic() + 4
+        last_sample = {}
+        terminal = {}
         with self.log.open() as log:
             while time.monotonic() < deadline:
                 offset = log.tell()
@@ -75,10 +77,19 @@ class DeploymentHook(unittest.TestCase):
                     row = json.loads(line)
                     if condition(row):
                         return row
+                    if row["type"] == "sample":
+                        last_sample = row
+                    elif row["type"] == "summary":
+                        terminal = row
                 else:
                     log.seek(offset)
                     time.sleep(0.01)
-        self.fail("broker did not reach the expected event")
+        self.fail(
+            f"broker did not reach the expected event, exit={broker.poll() if broker else None}, "
+            f"last sequence={last_sample.get('sequence')}, event={last_sample.get('event')}, "
+            f"reason={last_sample.get('reason')}, phase={terminal.get('phase')}, "
+            f"input_error={terminal.get('input_error')}, output_error={terminal.get('output_delivery_error')}"
+        )
 
     def hook(self, path, timeout_ms=DEFAULT_HOOK_TIMEOUT_MS):
         env = dict(os.environ, SHADOW_CONTROL_SOCKET=str(self.endpoint))
@@ -111,10 +122,11 @@ class DeploymentHook(unittest.TestCase):
                              for line in self.log.read_text().splitlines() if line.endswith("}")))
 
     def test_wait_deadline_keeps_acknowledged_generation_and_does_not_cancel(self):
-        self.broker()
+        broker = self.broker()
         good = self.manifest("good.manifest")
         self.outcome(self.hook(good, 300), 5, "unknown", 1, "timeout", None)
-        self.wait_for(lambda r: r.get("generation") == 1 and r.get("event") == "candidate_committed")
+        self.wait_for(lambda r: r.get("generation") == 1 and r.get("event") == "candidate_committed",
+                      broker=broker)
         self.outcome(self.hook(good), 4, "refused", None, "deployment_already_committed", "candidate")
 
     def test_contact_loss_after_acceptance(self):
