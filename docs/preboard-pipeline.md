@@ -100,9 +100,11 @@ count when the broker takes longer than planned to acquire all requested inputs.
   the boundary after the previous actual acquisition's slot, and the previous
   actual acquisition plus half a period rounded up to a whole nanosecond.
   Actual acquisition can occur after this target. Full continuity validation
-  checks every target. Receipt verification checks the exact calculation where
-  both sample records are available and checks the field on visible samples
-  after a telemetry drop. Historical guarded traces retain their lower-bound
+  checks every target. Receipt verification can recover a dropped predecessor
+  sample's timestamps from phase telemetry when broker records establish the
+  timing origin. Without the predecessor timestamps, it checks the field on
+  visible samples and bounds completion by the last visible sample's decision
+  when available. Historical guarded traces retain their lower-bound
   checks. Live range FD traces omit the capability and field.
 - Each sample records `release_lateness_ms` relative to its actual scheduled
   release, clamped to zero when a live measurement precedes the read release,

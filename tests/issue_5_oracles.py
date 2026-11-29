@@ -349,9 +349,37 @@ class ReceiverEvidence(unittest.TestCase):
         rows.pop(1)
         rows[-1]["telemetry_records_dropped"] = 1
         self.assertEqual(assess_receipts(rows, receipts, phases)["status"], "inconclusive")
+        for anchored_phases in (phases, phases[:1]):
+            with self.subTest(matched_phase=len(anchored_phases) == 2):
+                if len(anchored_phases) == 1:
+                    rows[-1]["timing_origin_ns"] = self.origin
+                rows[1]["scheduled_release_offset_ns"] -= 1
+                with self.assertRaisesRegex(ValueError, "guarded release target"):
+                    assess_receipts(rows, receipts, anchored_phases)
+                rows[1]["scheduled_release_offset_ns"] += 1
+                rows[1]["previous_work_completed_offset_ns"] = 99
+                with self.assertRaisesRegex(ValueError, "precedes previous decision"):
+                    assess_receipts(rows, receipts, anchored_phases)
+                rows[1]["previous_work_completed_offset_ns"] = 200
+        del rows[-1]["timing_origin_ns"]
+        rows[1]["scheduled_release_offset_ns"] -= 1
+        self.assertEqual(assess_receipts(rows, receipts, phases[:1])["status"], "inconclusive")
+        rows[1]["scheduled_release_offset_ns"] += 1
         del rows[1]["previous_work_completed_offset_ns"]
         with self.assertRaisesRegex(ValueError, "work completion"):
             assess_receipts(rows, receipts, phases)
+
+    def test_guarded_release_proof_after_gap_cannot_predate_earlier_decision(self):
+        rows, _, _ = self.fixture()
+        rows[0].update(guarded_release_proof=1, requested_inputs=3)
+        rows[1]["previous_work_completed_offset_ns"] = None
+        rows[2].update(sequence=3, acquired_offset_ns=40_000_000, decision_offset_ns=40_000_100,
+                       scheduled_release_offset_ns=40_000_000, previous_work_completed_offset_ns=99)
+        rows[-1].update(requested_inputs=3, acquired_inputs=3, samples=3, telemetry_records_dropped=1,
+                        outputs=3, selected_outputs=3, delivered_outputs=3,
+                        last_delivered_sequence=3, last_selected_sequence=3)
+        with self.assertRaisesRegex(ValueError, "precedes earlier visible decision"):
+            assess_receipts(rows, [])
 
     def test_dropped_telemetry_keeps_receiver_verdict_separate(self):
         rows, receipts, phase = self.fixture()

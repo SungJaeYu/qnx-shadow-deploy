@@ -86,8 +86,6 @@ def assess_receipts(rows, receipts, phase_rows=()):
         acquired_offset, decision_offset = (sample.get(key) for key in ("acquired_offset_ns", "decision_offset_ns"))
         check(integer(acquired_offset, previous_offset + 1) and integer(decision_offset, acquired_offset),
               f"sample {sequence}: invalid acquisition or selection offset")
-        validate_guarded_release(proof_enabled, sample, period * 1_000_000,
-                                 first=sequence == 1, previous=samples.get(sequence - 1))
         missed = decision_offset - acquired_offset > deadline_ns
         check(sample.get("publication_miss") is missed and (not missed or sample.get("output") is None),
               f"sample {sequence}: inconsistent publication_miss or selected output")
@@ -107,6 +105,25 @@ def assess_receipts(rows, receipts, phase_rows=()):
                   f"sample {sequence}: phase chronology mismatch")
             absolute_origins.add(origin)
     check(len(absolute_origins) <= 1, "broker timing uses inconsistent clock origins")
+
+    # Receipt deadlines can help assess delivery, but only broker timestamps
+    # establish an independent origin for reconstructing release targets.
+    release_origin = next(iter(absolute_origins), None)
+    period_ns = period * 1_000_000
+    earlier_decision = None
+    for sequence, sample in samples.items():
+        predecessor = sequence - 1
+        previous = samples.get(predecessor)
+        if proof_enabled and previous is None and predecessor in phases and release_origin is not None:
+            phase = phases[predecessor]
+            previous = {"acquired_offset_ns": phase["acquired_ns"] - release_origin,
+                        "decision_offset_ns": phase["selected_ns"] - release_origin}
+            check(previous["acquired_offset_ns"] >= 0, "previous phase acquisition precedes timing origin")
+        validate_guarded_release(proof_enabled, sample, period_ns, first=sequence == 1, previous=previous)
+        if proof_enabled and sequence > 1 and previous is None and earlier_decision is not None:
+            check(sample["previous_work_completed_offset_ns"] >= earlier_decision,
+                  "work completion precedes earlier visible decision")
+        earlier_decision = sample["decision_offset_ns"]
 
     received = list(receipts)
     records = sequence_map((record for _, record in received), acquired, "receiver")
