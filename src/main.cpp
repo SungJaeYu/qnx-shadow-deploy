@@ -705,7 +705,7 @@ int main(int argc, char** argv) {
         StoredArtifact staging_artifact;
         std::unique_ptr<CommitWriter> writer;
         constexpr std::uint64_t storage_timeout_ns = 5000000000ULL;
-        bool commit_authorized = false, persistence_start_failed = false, storage_timed_out = false;
+        bool commit_authorized = false, persistence_start_failed = false;
         std::uint64_t stage_deadline_ns = 0, writer_deadline_ns = 0;
         std::future<void> retiring;
         const auto retire_rolling = [&](std::unique_ptr<WorkerProcess> previous, std::string object) {
@@ -737,7 +737,6 @@ int main(int argc, char** argv) {
             staging_status = {};
             staging_artifact = {};
             persistence_start_failed = false;
-            storage_timed_out = false;
             stage_deadline_ns = monotonic_ns() + storage_timeout_ns;
             stager = std::make_unique<CandidateStager>(path,
                 std::vector<Sample>(history.begin(), history.end()), contract, candidate_launch, generation,
@@ -745,9 +744,14 @@ int main(int argc, char** argv) {
             control_event(telemetry, generation, after_sequence, "stage_requested", "manifest_validation_pending");
             return true;
         };
+        // Cleanup still owns the slot after a known outcome is reported.
+        const auto cleanup_pending = [&]() {
+            const auto phase = supervisor.phase();
+            return rolling && (phase == Phase::idle || phase == Phase::rejected || phase == Phase::rolled_back) &&
+                (stager || writer || retiring.valid());
+        };
         const auto finish_hook = [&]() {
-            if (!hook_result.empty() && (storage_timed_out || (!stager &&
-                ((!writer && !retiring.valid()) || supervisor.phase() == Phase::failed)))) {
+            if (!hook_result.empty() && (rolling || !stager)) {
                 control->finish(hook_exit_code, hook_result);
                 hook_result.clear();
             }
@@ -812,7 +816,6 @@ int main(int argc, char** argv) {
                 staging_status = stager->status();
                 if (supervisor.phase() == Phase::warming) {
                     if (durable && staging_status.error.empty() && monotonic_ns() >= stage_deadline_ns) {
-                        storage_timed_out = true;
                         staging_status.error = "state_preparation_timeout";
                     }
                     if (!staging_status.error.empty()) {
@@ -839,7 +842,8 @@ int main(int argc, char** argv) {
             if (command) {
                 if (command->rfind("stage ", 0) == 0 && command->size() > 6) {
                     if (!begin_stage(command->substr(6), i - 1))
-                        control_event(telemetry, generation, i - 1, "command_rejected", "deployment_busy_or_committed");
+                        control_event(telemetry, generation, i - 1, "command_rejected",
+                                      cleanup_pending() ? "deployment_cleanup_pending" : "deployment_busy_or_committed");
                 } else if (*command == "cancel" && !commit_authorized && supervisor.request_cancel()) {
                     if (stager) stager->cancel();
                     control_event(telemetry, generation, i - 1, "cancel_requested", "operator_cancelled");
@@ -860,7 +864,7 @@ int main(int argc, char** argv) {
                     } else if (begin_stage(*request, i - 1)) {
                         control->accept(generation);
                     } else {
-                        control->refuse(reply("refused", 0, "deployment_busy"));
+                        control->refuse(reply("refused", 0, cleanup_pending() ? "deployment_cleanup_pending" : "deployment_busy"));
                     }
                 }
             }
@@ -940,7 +944,6 @@ int main(int argc, char** argv) {
                 case CommitStatus::writing:
                 case CommitStatus::prepared:
                     if (monotonic_ns() >= writer_deadline_ns) {
-                        storage_timed_out = true;
                         durable_commit = commit_authorized ? DurableCommit::indeterminate :
                                                              DurableCommit::retryable_failure;
                         persistence_reason = commit_authorized ? "state_pointer_publication_timeout" :
@@ -1091,6 +1094,7 @@ int main(int argc, char** argv) {
         }
         if (split_output) ::close(output_fd);
         if (control) {
+            finish_hook();
             stager.reset();
             finish_hook();
             writer.reset();

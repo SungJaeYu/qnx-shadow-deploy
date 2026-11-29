@@ -321,10 +321,14 @@ CommitWriter::CommitWriter(const DeploymentState& state, StoredArtifact artifact
             while (action_ == Action::wait) std::this_thread::sleep_for(std::chrono::milliseconds(1));
             if (action_ == Action::publish) {
                 renamed = state.rename_pointer(prepared.path);
-                if (!renamed) fail("state_pointer_rename_failed");
-                prepared.path.clear();
-                sync_file(state.directory_fd_);
-                status_ = CommitStatus::committed;
+                if (renamed) {
+                    prepared.path.clear();
+                    sync_file(state.directory_fd_);
+                    status_ = CommitStatus::committed;
+                } else {
+                    reason_ = "state_pointer_rename_failed";
+                    status_ = CommitStatus::before_rename_failed;
+                }
             }
         } catch (const StateError& error) {
             reason_ = error.reason;

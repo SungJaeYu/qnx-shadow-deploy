@@ -93,7 +93,16 @@ class RollingService(unittest.TestCase):
         deadline = time.monotonic() + 4
         while not self.ready.exists() and time.monotonic() < deadline:
             time.sleep(0.01)
-        self.assertTrue(self.ready.exists(), "commit rename did not reach directory fsync fixture")
+        self.assertTrue(self.ready.exists(), "broker did not reach the state I/O fixture")
+
+    def wait_for_objects(self, expected):
+        deadline = time.monotonic() + 2
+        while True:
+            observed = {path.name for path in self.store.glob("object-*")}
+            if observed == expected or time.monotonic() >= deadline:
+                self.assertEqual(observed, expected)
+                return
+            time.sleep(0.01)
 
     def test_legacy_socket_uses_no_sidecar_and_refuses_rolling_contender(self):
         self.config.write_text("deployment=single\n")
@@ -159,6 +168,51 @@ class RollingService(unittest.TestCase):
             self.assertEqual(json.loads(stdout)["outcome"], "unknown")
         self.start()
         self.assertEqual(self.current()["label"], "v2")
+
+    def test_stalled_object_cleanup_does_not_hide_committed_result(self):
+        env = self.inject_fsync("unlink")
+        self.start("--initialize-state", env=env)
+        original = self.current()
+        with self.hook(self.manifest("next", artifact="v2")) as pending:
+            self.wait_for(lambda row: row.get("event") == "candidate_promoted")
+            self.arm.touch()
+            self.wait_for_sync()
+            stdout, _ = pending.communicate(timeout=2)
+            self.assertEqual(pending.returncode, 0, stdout)
+            committed = json.loads(stdout)["incumbent"]
+        self.assertEqual(self.current(), committed)
+        handoff = self.wait_for(lambda row: row.get("output_artifact") == committed and row.get("source") == "baseline")
+        for sequence in range(handoff["sequence"] + 1, handoff["sequence"] + 4):
+            row = self.wait_for(lambda row: row.get("sequence") == sequence)
+            self.assertEqual(row["output_artifact"], committed)
+            self.assertFalse(row["publication_miss"])
+            self.assertIsNotNone(row["output"])
+        later = self.manifest("later", artifact="v3")
+        refused = self.result(later, 4)
+        self.assertEqual(refused["reason"], "deployment_cleanup_pending")
+        self.assertTrue((self.store / original["object"]).exists())
+        self.release.touch()
+        self.wait_for_objects({committed["object"]})
+        self.assertEqual(self.result(later, 0)["incumbent"]["label"], "v3")
+
+    def test_stalled_object_cleanup_does_not_hide_rolled_back_result(self):
+        env = self.inject_fsync("unlink")
+        process = self.start("--initialize-state", "--control-stdin", control_stdin=True, env=env)
+        original = self.current()
+        proposed = self.manifest("cancel", artifact="cancelled")
+        with self.hook(proposed) as pending:
+            self.wait_for(lambda row: row.get("event") == "candidate_promoted")
+            self.arm.touch()
+            process.stdin.write(b"cancel\n")
+            process.stdin.flush()
+            self.wait_for_sync()
+            stdout, _ = pending.communicate(timeout=2)
+            self.assertEqual(pending.returncode, 3, stdout)
+            self.assertEqual(json.loads(stdout)["incumbent"], original)
+        stopped = self.wait_for(lambda row: row.get("event") == "candidate_cancelled")
+        self.assertEqual(stopped["output_artifact"], original)
+        self.assertEqual(self.result(proposed, 4)["reason"], "deployment_cleanup_pending")
+        self.release.touch()
 
     def test_blocked_publication_has_a_bounded_broker_outcome(self):
         env = self.inject_fsync("pause")
@@ -338,7 +392,7 @@ class RollingService(unittest.TestCase):
         self.assertEqual(rolled_back["incumbent"], second)
         failure = self.wait_for(lambda row: row.get("event") == "candidate_rolled_back")
         self.assertEqual(failure["output_artifact"], second)
-        self.assertEqual({path.name for path in self.store.glob("object-*")}, {second["object"]})
+        self.wait_for_objects({second["object"]})
         shutil.copy2(BUILD / "shadow-worker", executable)
         third = self.result(v3, 0)["incumbent"]
         self.assertEqual(third["generation"], 3)
@@ -346,7 +400,7 @@ class RollingService(unittest.TestCase):
         third_digest = hashlib.sha256((self.store / third["object"]).read_bytes()).hexdigest()
         self.assertEqual(third_digest, hashlib.sha256(executable.read_bytes()).hexdigest())
         self.assertNotEqual(second_digest, third_digest)
-        self.assertEqual({path.name for path in self.store.glob("object-*")}, {third["object"]})
+        self.wait_for_objects({third["object"]})
         self.assertEqual(self.current(), third)
         contender = subprocess.run(self.command(), capture_output=True, text=True, timeout=2)
         self.assertEqual(contender.returncode, 2)

@@ -65,7 +65,7 @@ owner at that result's decision.
 | 1 | | Invalid invocation or socket configuration. See stderr. |
 | 2 | `rejected` | This request was rejected before promotion. |
 | 3 | `rolled_back` | The broker returned to the baseline after promotion. |
-| 4 | `refused` | The broker assigned no generation. Check `reason` for `deployment_busy` or `deployment_already_committed`. |
+| 4 | `refused` | The broker assigned no generation. Check `reason` for `deployment_busy`, `deployment_cleanup_pending` or `deployment_already_committed`. |
 | 5 | `unknown` | The client timed out, lost broker contact, or could not reach it. |
 | 6 | `failed` | The broker reported that output stopped during this request. |
 | 6 | `indeterminate` | Durable publication was authorized and the broker stopped before confirming the live result. Recover and query the incumbent. |
@@ -76,8 +76,11 @@ On `unknown`, the generation is present if the client received the
 acknowledgment. The broker can continue the deployment after the client exits.
 Reconcile against the broker's deployment events before deciding what to do
 with the installed files. A rejection or rollback result leaves the last committed worker in service.
-Wait for the terminal result before retrying. A request submitted during
-another transaction or its cleanup can receive `deployment_busy`.
+Wait for the terminal result before retrying. `deployment_busy` means a
+transaction is still in progress. In rolling mode the terminal reply is
+independent of retirement and file cleanup. A request submitted before
+cleanup completes receives `deployment_cleanup_pending` and can be
+retried. The current worker continues providing output.
 
 With the default `deployment=single`, the broker refuses a further stage request after v2 commits:
 
