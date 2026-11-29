@@ -6,7 +6,7 @@ import json
 import math
 from pathlib import Path
 
-from verify_qnx_logs import check
+from verify_qnx_logs import check, guarded_release_proof_enabled, validate_guarded_release
 
 
 def integer(value, minimum):
@@ -42,6 +42,7 @@ def assess_receipts(rows, receipts, phase_rows=()):
           and integer(period, 2) and deadline < period <= 1000 and isinstance(run_id, str) and run_id,
           "invalid receiver qualification metadata")
     deadline_ns = deadline * 1_000_000
+    proof_enabled = guarded_release_proof_enabled(meta)
     acquired = summary.get("acquired_inputs") if summary is not None else requested
     check(integer(acquired, 0) and acquired <= requested, "invalid broker acquisition count")
     samples = sequence_map((row for row in rows if row.get("type") == "sample"), acquired, "broker sample")
@@ -85,6 +86,8 @@ def assess_receipts(rows, receipts, phase_rows=()):
         acquired_offset, decision_offset = (sample.get(key) for key in ("acquired_offset_ns", "decision_offset_ns"))
         check(integer(acquired_offset, previous_offset + 1) and integer(decision_offset, acquired_offset),
               f"sample {sequence}: invalid acquisition or selection offset")
+        validate_guarded_release(proof_enabled, sample, period * 1_000_000,
+                                 first=sequence == 1, previous=samples.get(sequence - 1))
         missed = decision_offset - acquired_offset > deadline_ns
         check(sample.get("publication_miss") is missed and (not missed or sample.get("output") is None),
               f"sample {sequence}: inconsistent publication_miss or selected output")

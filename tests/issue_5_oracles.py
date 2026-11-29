@@ -336,6 +336,23 @@ class ReceiverEvidence(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "authority write count"):
             assess_receipts(rows, receipts[:-1], phase)
 
+    def test_guarded_release_proof_with_missing_predecessor(self):
+        rows, receipts, phases = self.fixture()
+        rows[0]["guarded_release_proof"] = 1
+        rows[1]["previous_work_completed_offset_ns"] = None
+        rows[2]["previous_work_completed_offset_ns"] = 200
+        self.assertEqual(assess_receipts(rows, receipts, phases)["status"], "pass")
+        rows[2]["scheduled_release_offset_ns"] -= 1
+        with self.assertRaisesRegex(ValueError, "guarded release target"):
+            assess_receipts(rows, receipts, phases)
+        rows[2]["scheduled_release_offset_ns"] += 1
+        rows.pop(1)
+        rows[-1]["telemetry_records_dropped"] = 1
+        self.assertEqual(assess_receipts(rows, receipts, phases)["status"], "inconclusive")
+        del rows[1]["previous_work_completed_offset_ns"]
+        with self.assertRaisesRegex(ValueError, "work completion"):
+            assess_receipts(rows, receipts, phases)
+
     def test_dropped_telemetry_keeps_receiver_verdict_separate(self):
         rows, receipts, phase = self.fixture()
         rows.pop(1)

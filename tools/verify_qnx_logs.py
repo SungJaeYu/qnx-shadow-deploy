@@ -21,10 +21,47 @@ def load(path):
     return validate_rows(path, rows)
 
 
+def guarded_release_proof_enabled(meta):
+    key = "guarded_release_proof"
+    if key not in meta:
+        return False
+    check(type(meta[key]) is int and meta[key] == 1
+          and meta.get("release_policy") == "guarded-fixed-grid"
+          and meta.get("input_source") != "live-range-mm" and "requested_inputs" in meta,
+          "invalid guarded release proof capability")
+    return True
+
+
+def validate_guarded_release(proof_enabled, row, period_ns, *, first, previous):
+    key = "previous_work_completed_offset_ns"
+    if not proof_enabled:
+        check(key not in row, "work completion requires guarded release proof capability")
+        return
+
+    scheduled = row.get("scheduled_release_offset_ns")
+    acquired = row.get("acquired_offset_ns")
+    check(type(scheduled) is int and 0 <= scheduled <= acquired, "invalid guarded release target offset")
+    check(key in row, "missing previous work completion")
+    completed = row[key]
+    if first:
+        check(completed is None and scheduled == 0, "invalid first guarded release proof")
+        return
+
+    check(type(completed) is int and 0 <= completed <= scheduled, "invalid previous work completion")
+    if previous is not None:
+        check(completed >= previous["decision_offset_ns"], "work completion precedes previous decision")
+        last_acquired = previous["acquired_offset_ns"]
+        next_slot = (last_acquired // period_ns + 1) * period_ns
+        check(scheduled == max(next_slot, last_acquired + (period_ns + 1) // 2, completed),
+              "incorrect guarded release target")
+
+
 def validate_continuity(meta, summary, ticks):
     """Verify optional producer metrics against exact monotonic offsets."""
+    proof_enabled = guarded_release_proof_enabled(meta)
     if "requested_inputs" not in meta:
-        check("requested_inputs" not in summary and not any("nominal_slot" in row for row in ticks),
+        check("requested_inputs" not in summary
+              and not any("nominal_slot" in row or "previous_work_completed_offset_ns" in row for row in ticks),
               "incomplete continuity schema")
         return False
     requested = meta["requested_inputs"]
@@ -62,6 +99,8 @@ def validate_continuity(meta, summary, ticks):
         check(all(type(value) is int for value in (acquired, scheduled, decision))
               and 0 <= acquired <= decision and 0 <= scheduled <= decision
               and (live_range or scheduled <= acquired), "invalid continuity offsets")
+        validate_guarded_release(proof_enabled, row, period_ns, first=index == 0,
+                                 previous=ticks[index - 1] if index else None)
         if policy == "fixed-grid":
             check(scheduled % period_ns == 0, "release outside fixed grid")
         slot, remainder = divmod(acquired, period_ns)

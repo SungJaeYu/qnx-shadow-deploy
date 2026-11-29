@@ -93,6 +93,17 @@ count when the broker takes longer than planned to acquire all requested inputs.
   `acquired_offset_ns`, `scheduled_release_offset_ns` and `decision_offset_ns`.
   The offsets are elapsed nanoseconds from slot zero. The decision timestamp
   covers the selection attempt, including attempts that stop service.
+- Broker-owned guarded traces advertise `guarded_release_proof: 1`. The first
+  sample targets offset zero and records `previous_work_completed_offset_ns`
+  as null. Later samples record the exact previous iteration's work completion
+  in nanoseconds from slot zero. The target is the maximum of that completion,
+  the boundary after the previous actual acquisition's slot, and the previous
+  actual acquisition plus half a period rounded up to a whole nanosecond.
+  Actual acquisition can occur after this target. Full continuity validation
+  checks every target. Receipt verification checks the exact calculation where
+  both sample records are available and checks the field on visible samples
+  after a telemetry drop. Historical guarded traces retain their lower-bound
+  checks. Live range FD traces omit the capability and field.
 - Each sample records `release_lateness_ms` relative to its actual scheduled
   release, clamped to zero when a live measurement precedes the read release,
   and `nominal_slot_lateness_ms` relative to the start of its occupied
