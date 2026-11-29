@@ -35,6 +35,16 @@ physical sensor integration, and recovery from a disconnected cable require
 separate qualification. [Public qualification result](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/5#issuecomment-7251293048) ·
 [Pi 4B reproduction procedure](qnx-pi4-qualification.md)
 
+## Recorded physical Pi 4B rollback
+
+[Play the English MP4](pi4-rollback-demo.mp4). The workbench replays a physical
+Raspberry Pi 4B run over QNX native IPC with synthetic input at a 200 ms
+period and a 10 ms decision deadline. The candidate takes output authority
+at sequence 21, and the baseline supplies the current result at sequence 41
+after the candidate disconnects. The board's independent authority receiver
+recorded 100/100 on-time receipts. [Run identity, replay files and receipt
+verification](evidence/pi4-rollback-demo/README.md)
+
 ## Recorded same-broker lifecycle
 
 [Play the 40-second English MP4](qnx-lifecycle-demo.mp4). The illustrated

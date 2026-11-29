@@ -2,6 +2,7 @@
 
 ShadowDeploy lets QNX engineers qualify a sensor-processing update alongside a running service. The broker gives the candidate the same inputs as the baseline and checks its outputs and response times before switching output authority at an input sequence boundary. It keeps the baseline available for fallback during probation. The default example uses a synthetic position stream. [Live range adapter contract and host example](docs/live-range-input.md).
 
+- [Physical Pi 4B rollback](docs/pi4-rollback-demo.mp4) replays a recorded QNX hardware run with synthetic inputs. The candidate takes authority at sample 21, the baseline takes over at sample 41, and a separate receiver verifies all 100 outputs arrived on time. [Replay files and verifier](docs/evidence/pi4-rollback-demo/README.md)
 - [Same-broker lifecycle · 40 seconds](docs/qnx-lifecycle-demo.mp4) follows replay and qualification through promotion, crash, rollback, retry, and commit in one recorded QNX guest run.
 - [Failure-first demo · 44 seconds](docs/native-qnx-demo.mp4) shows deadline failure and other decisions from separate archived QNX guest runs.
 
