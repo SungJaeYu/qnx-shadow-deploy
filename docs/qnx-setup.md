@@ -129,7 +129,7 @@ cmake --build build-qnx --parallel 2
 
 Confirm that `q++ -V` lists the configured compiler variant. The environment preflight only checks tool discovery. A successful compiler invocation is still required to verify the installation and license.
 
-The build produces `shadow-demo`, `shadow-worker`, `shadow-candidate`, `shadowctl`, `candidate.manifest`, `policy-tests` and `staging-tests`. Cross builds do not run these binaries on the host and do not register the host-only Python integration tests.
+The build produces `shadow-demo`, `shadow-worker`, `shadow-candidate`, `shadowctl`, `candidate.manifest`, `policy-tests`, `staging-tests` and `qnx-worker-lifetime-tests`. Cross builds do not run these binaries on the host and do not register the host-only Python integration tests.
 
 ## Create and run a guest
 
@@ -176,6 +176,8 @@ Place the binaries and generated manifest in one executable directory. For the c
 ```sh
 ./policy-tests
 ./staging-tests
+./qnx-worker-lifetime-tests ./shadow-worker
+./qnx-worker-lifetime-tests ./shadow-candidate
 ./shadow-demo --worker ./shadow-worker --candidate-manifest ./candidate.manifest --stage-at 20 > /data/deploy-qnx.jsonl
 ./shadow-demo --worker ./shadow-worker --scenario promote > /data/promote-qnx.jsonl
 ./shadow-demo --worker ./shadow-worker --scenario reject-units > /data/reject-units-qnx.jsonl
@@ -188,6 +190,13 @@ Also run `baseline-failure`, `no-fallback`, and `post-commit-failure`; those int
 Check that the first JSON record says `"backend":"qnx-native-ipc"`. A hardened image may require explicit process/channel abilities in its security policy. Configure the intended permissions rather than treating privileged execution as the production design.
 
 Transfer logs back to the host and inspect them through **Open a recording**. Host plots of target logs are recorded target evidence, not live host execution.
+
+The lifetime fixture starts an idle native worker, kills its test-owned
+broker and checks that the worker exits. Normal QNX test images include
+the fixture. For an existing image or board bundle, copy
+`qnx-worker-lifetime-tests` from the matching cross build alongside the
+same-revision `shadow-worker` and `shadow-candidate` in a writable,
+executable directory. Run the two commands above from that directory.
 
 For the recorded functional suite, each scenario used `--samples 22 --qualify 3 --probation 8 --period-ms 100 --deadline-ms 75`. Live functional runs used `--samples 100 --period-ms 200 --deadline-ms 150`. These explicit settings already existed in the host functional tests; they do not replace the interactive 20/10 ms defaults. Run the defaults first and preserve failures separately.
 

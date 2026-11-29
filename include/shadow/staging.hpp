@@ -12,9 +12,22 @@ struct CandidateManifest {
     unsigned replay_samples = 0, fault_after = 0;
 };
 CandidateManifest read_manifest(const std::string& path);
+bool valid_artifact_label(const std::string& label);
+bool valid_worker_mode(const std::string& mode);
 const char* native_architecture();
 const char* native_os();
 
+struct ArtifactIdentity {
+    unsigned generation = 0;
+    std::string label, object;
+};
+struct StoredArtifact {
+    ArtifactIdentity identity;
+    std::string executable, mode, digest;
+    unsigned fault_after = 0;
+    WorkerLaunch launch = WorkerLaunch::standard;
+};
+class DeploymentState;
 struct StagingStatus {
     bool done = false;
     int pid = -1;
@@ -25,13 +38,15 @@ struct StagingStatus {
 struct PreparedCandidate {
     std::unique_ptr<WorkerProcess> worker;
     Estimate last_replayed;
+    StoredArtifact artifact;
 };
 // All file IO, startup, replay exchanges, and cancellation cleanup run off the broker.
 // Only one candidate can be staging; the bounded backlog never drops input silently.
 class CandidateStager {
 public:
     CandidateStager(std::string manifest, std::vector<Sample> history, Contract contract,
-                    WorkerLaunch launch = WorkerLaunch::standard);
+                    WorkerLaunch launch = WorkerLaunch::standard,
+                    unsigned generation = 0, const DeploymentState* state = nullptr);
     ~CandidateStager();
     CandidateStager(const CandidateStager&) = delete;
     CandidateStager& operator=(const CandidateStager&) = delete;

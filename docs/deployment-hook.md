@@ -37,11 +37,10 @@ shadow-demo --worker /opt/shadowdeploy/bin/shadow-worker \
 `--candidate-manifest` and `--control-stdin` options can also be used.
 They share the same deployment slot and policy. When stdout is a pipe,
 the hook-enabled broker uses nonblocking, best-effort telemetry. The hook
-receives its result over its own connection. The broker removes its socket
-during normal shutdown. If a forced kill leaves a socket behind, confirm the
-broker has stopped and remove the stale pathname before restarting. Startup
-refuses to overwrite existing files or sockets. The broker serves local
-connections only.
+receives its result over its own connection. The broker removes its socket during normal shutdown. If a forced kill
+leaves a socket behind in the default mode, confirm the broker has stopped
+and remove the stale socket before restarting. The broker serves
+local connections only.
 
 ## Post-install command
 
@@ -66,26 +65,203 @@ owner at that result's decision.
 | 1 | | Invalid invocation or socket configuration. See stderr. |
 | 2 | `rejected` | This request was rejected before promotion. |
 | 3 | `rolled_back` | The broker returned to the baseline after promotion. |
-| 4 | `refused` | The broker assigned no generation. Check `reason` for `deployment_busy` or `deployment_already_committed`. |
+| 4 | `refused` | The broker assigned no generation. Check `reason` for `deployment_busy`, `deployment_cleanup_pending` or `deployment_already_committed`. |
 | 5 | `unknown` | The client timed out, lost broker contact, or could not reach it. |
 | 6 | `failed` | The broker reported that output stopped during this request. |
+| 6 | `indeterminate` | Durable publication was authorized and the broker stopped before confirming the live result. Recover and query the incumbent. |
 
 The default wait is 30 seconds, covering connection, submission and result.
 Use `--timeout-ms N` after `--wait` to set a timeout of 1–300,000 ms.
 On `unknown`, the generation is present if the client received the
 acknowledgment. The broker can continue the deployment after the client exits.
 Reconcile against the broker's deployment events before deciding what to do
-with the installed files. A rejection or rollback result is delivered after
-cleanup, at which point a fresh request can try again.
+with the installed files. A rejection or rollback result leaves the last committed worker in service.
+Wait for the terminal result before retrying. `deployment_busy` means a
+transaction is still in progress. In rolling mode the terminal reply is
+independent of retirement and file cleanup. A request submitted before
+cleanup completes receives `deployment_cleanup_pending` and can be
+retried. The current worker continues providing output.
 
-After v2 commits, the current broker refuses a further stage request:
+With the default `deployment=single`, the broker refuses a further stage request after v2 commits:
 
 ```json
 {"outcome":"refused","generation":null,"reason":"deployment_already_committed","active_owner":"candidate"}
 ```
 
-The [roadmap](roadmap.md#milestone-2-deploy-into-an-already-running-service)
-tracks an in-service v2-to-v3 upgrade.
+## Choose the service lifecycle
+
+| `deployment` in `--config` | After commit | After broker restart |
+| --- | --- | --- |
+| `single` (default) | Further requests are refused. | Start from `--worker`. |
+| `continuous` | The same candidate process becomes the incumbent and a new request can stage. | Start from `--worker`. |
+| `durable` | The same candidate process becomes the incumbent and a new request can stage. | Launch the last committed executable with its recorded worker mode, arguments and launch profile. |
+
+Both rolling modes require `--control-socket`. In each transaction,
+`baseline` means the current incumbent and `candidate` means the proposed
+replacement. A rejected or rolled-back v3 leaves the committed v2 in service.
+A failure of the committed worker stops output. A client can query the
+incumbent independently of a deployment request:
+
+```sh
+shadowctl current
+shadowctl deploy /updates/v2/candidate.manifest --wait
+shadowctl deploy /updates/v3/candidate.manifest --wait
+shadowctl current
+```
+
+Rolling replies include `incumbent`, `staged_artifact` and
+`producer_run_id`. An artifact identity includes `generation`, `label`
+and `object`. The label is descriptive and can repeat. A durable object
+names the exact pinned copy. In continuous mode object names are scoped
+to the producer run. Match a timed-out request to the same run and
+generation or to the staged object recorded in telemetry. `current` reports
+the incumbent that the broker has confirmed. During probation or
+finalization the candidate may temporarily own output.
+
+If needed, start with `--control-stdin` and send a line containing `cancel`
+to request rollback during probation or reject a warming/shadowing
+candidate. In durable mode a cancellation is still accepted during
+finalization until the broker authorizes atomic publication. The broker
+reports `durable_commit_already_authorized` in deployment telemetry after
+that boundary. The deployment hook reports the transaction's terminal
+outcome. Keep the prior committed worker available until the outcome is
+confirmed by the broker.
+
+## Launch a durable service with separate output and telemetry
+
+Use an absolute path for the state directory on a trusted, local,
+executable filesystem that supports file locks, hard links, atomic
+same-directory rename, and durable synchronization of data and directory
+metadata. The parent must exist and be owned or controlled by the service
+operator. The runtime socket uses its own private directory and lock.
+
+On QNX Power-Safe (`qnx6`), a successful regular-file `fsync()` takes a
+snapshot that includes volume metadata. The broker holds a writable lock
+file on the state volume and uses that file for metadata barriers. The state
+parent must be on the same volume at initialization. Other filesystems use
+directory `fsync()`. An unsupported or failed barrier remains an error.
+See [QNX Power-Safe snapshots](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.user_guide/topic/fsystems_QNX6_snapshots.html).
+
+Use `sync=mandatory` and `hold-eagain=0`, the QNX6 defaults. The broker
+queries the mount options at startup and rejects conflicting values.
+Verify the effective configuration with `df -g` and keep the state mount
+configuration stable while the broker runs. Keep filesystem snapshots
+enabled and verify that the storage device and driver honor cache flushes.
+A guest process restart verifies recovery sequencing. A power-loss claim
+requires separate evidence for the actual storage configuration.
+See [QNX6 mount options](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.utilities/topic/f/fs-qnx6.so.html).
+
+```ini
+# /etc/shadowdeploy/field.conf
+deployment=durable
+state_directory=/var/lib/shadowdeploy/state
+```
+
+Timing and residual settings use the same file. Keep the values
+qualified for the service's input and target.
+
+The following illustrative launcher uses a diagnostic recorder for
+telemetry and a service-specific consumer for authority. Prepare
+`/var/run/shadowdeploy` with mode `0700` and reserve it for this service.
+Run it with `--initialize-state` added to the broker command only on
+first bootstrapping, when `state` does not yet exist.
+
+```sh
+run=/var/run/shadowdeploy
+channels=$(mktemp -d "$run/channels.XXXXXX") || exit 1
+broker_pid= consumer_pid= recorder_pid=
+cleanup() {
+    for pid in "$broker_pid" "$consumer_pid" "$recorder_pid"; do
+        [ -z "$pid" ] || kill "$pid" 2>/dev/null || :
+    done
+    rm -f "$channels/authority" "$channels/telemetry"
+    rmdir "$channels"
+}
+trap cleanup EXIT
+trap 'exit 130' HUP INT TERM
+
+mkfifo "$channels/authority" "$channels/telemetry" || exit 1
+shadow-authority-consumer < "$channels/authority" &
+consumer_pid=$!
+cat < "$channels/telemetry" >> /var/log/shadowdeploy.jsonl &
+recorder_pid=$!
+shadow-demo --config /etc/shadowdeploy/field.conf \
+  --worker /opt/shadowdeploy/bin/shadow-worker \
+  --control-socket "$run/control.sock" --samples 1000000 \
+  --output-fd 3 < /dev/null 3>"$channels/authority" > "$channels/telemetry" &
+broker_pid=$!
+
+broker_status=0 consumer_status=0 recorder_status=0
+wait "$broker_pid" || broker_status=$?
+broker_pid=
+wait "$consumer_pid" || consumer_status=$?
+consumer_pid=
+wait "$recorder_pid" || recorder_status=$?
+recorder_pid=
+printf 'broker=%s authority=%s telemetry=%s\n' "$broker_status" "$consumer_status" "$recorder_status"
+[ "$broker_status" -eq 0 ] || exit "$broker_status"
+[ "$consumer_status" -eq 0 ] || exit "$consumer_status"
+exit "$recorder_status"
+```
+
+Supply the actual authority consumer. It must drain the FIFO, reject
+records after `deadline_ns` against the same host's `CLOCK_MONOTONIC`,
+detect stale or repeated sequences for a `producer_run_id`, and enforce
+its own timeout and safe state if output ceases. A service manager should supervise the three processes and apply a
+shutdown watchdog. The launcher reports their individual exit statuses.
+Telemetry is best effort and uses a separate pipe. See the
+[authority output contract](architecture.md#dedicated-authoritative-output).
+
+### Recovery and storage failures
+
+Explicit initialization pins the baseline and synchronizes the current
+descriptor before acquisition. Restart with the same configuration and
+without `--initialize-state`. The broker validates the descriptor and pinned
+object, including an integrity check over the entire descriptor. It starts
+that object before opening the socket and refuses startup if either file is
+missing, corrupt or incompatible. An unclean broker exit may
+leave a socket pathname. Rolling mode can reclaim a stale socket while
+holding its separate lease if the recorded socket identity matches. If
+a crash left no matching identity, confirm the broker has stopped before
+removing its stale socket. Leave both lease files in place.
+
+A durable deployment copies the candidate before replay and launches that
+copy. After probation, the writer prepares a bounded descriptor in the
+background. The broker continues checking both workers and authorizes the
+rename only after a valid sample and successful publication. A failure
+before rename permits rollback to the incumbent when its output is valid.
+After rename authorization, failure of an output check or metadata
+synchronization can result in `indeterminate` and stop service. On
+`unknown` or `indeterminate` check the events from the reported run,
+recover the broker if needed, and query `current`. Retry the deployment
+only after identifying the incumbent. A broker crash can happen after
+durable commit and before the hook response.
+
+The broker budgets five seconds each for staging, descriptor preparation
+and publication. A staging or preparation timeout rejects or rolls back
+while a valid incumbent can still supply output. A publication timeout
+after authorization stops output and reports `indeterminate`. These
+outcomes do not interrupt filesystem syscalls. A blocked call can delay
+cleanup, refuse further stages and hold the lease during shutdown. Use
+the supervisor's shutdown watchdog and reconcile on the next start.
+
+Recovery starts a new producer run and new sequence, with fresh worker
+memory. The trusted OS and any shared libraries must remain compatible
+with the pinned executable. Supplied QNX workers monitor their inherited
+stdin pipe for broker death, independently of native IPC. Keep that pipe
+open in custom QNX adapters and exit on EOF, or arrange to stop and reap
+all service workers before restarting the broker.
+
+The broker removes rejected or retired objects after their workers stop
+and their references are gone. While the commit status is uncertain, it
+keeps both the old and staged objects. On restart, reconciliation takes
+place only after validating the current descriptor and its executable,
+starting that executable, and synchronizing state metadata. Cleanup
+errors are reported and further staging is refused if files accumulate.
+Keep available disk space for staging. A writable RAM filesystem can
+demonstrate process restart. Reboot or power-loss durability depends on the actual
+target filesystem and storage and must be qualified there.
+
 
 ## Run the functional example
 

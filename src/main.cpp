@@ -1,6 +1,7 @@
 #include "shadow/config.hpp"
 #include "shadow/continuity.hpp"
 #include "shadow/control.hpp"
+#include "shadow/deployment_state.hpp"
 #include "shadow/io.hpp"
 #include "shadow/live_range.hpp"
 #include "shadow/policy.hpp"
@@ -17,6 +18,7 @@
 #include <cstdlib>
 #include <deque>
 #include <fcntl.h>
+#include <future>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -347,6 +349,17 @@ void json_string(std::ostream& out, const std::string& text) {
     }
     out << '"';
 }
+void artifact_json(std::ostream& out, const shadow::ArtifactIdentity* identity) {
+    if (!identity || identity->object.empty()) {
+        out << "null";
+        return;
+    }
+    out << "{\"generation\":" << identity->generation << ",\"label\":";
+    json_string(out, identity->label);
+    out << ",\"object\":";
+    json_string(out, identity->object);
+    out << '}';
+}
 struct SampleTelemetry {
     const shadow::Sample& sample;
     const shadow::Observation& baseline;
@@ -370,6 +383,8 @@ struct SampleTelemetry {
     bool shadow_qualification_omitted;
     bool output_delivered;
     const char* delivery_error;
+    const shadow::ArtifactIdentity* incumbent = nullptr;
+    const shadow::ArtifactIdentity* staged = nullptr;
 };
 void serialize_sample(std::ostream& out, const SampleTelemetry& record) {
     using shadow::name;
@@ -412,6 +427,15 @@ void serialize_sample(std::ostream& out, const SampleTelemetry& record) {
               << ",\"acquired_offset_ns\":" << sample.acquired_ns - record.start_ns
               << ",\"scheduled_release_offset_ns\":" << record.scheduled_release_ns - record.start_ns
               << ",\"decision_offset_ns\":" << record.selected_ns - record.start_ns;
+    if (record.incumbent) {
+        out << ",\"incumbent\":";
+        artifact_json(out, record.incumbent);
+        out << ",\"staged_artifact\":";
+        artifact_json(out, record.staged);
+        out << ",\"output_artifact\":";
+        artifact_json(out, decision.source == shadow::Source::candidate ? record.staged :
+                           decision.source == shadow::Source::baseline ? record.incumbent : nullptr);
+    }
     if (!record.live_input) {
         out << ",\"previous_work_completed_offset_ns\":";
         if (sample.sequence == 1) {
@@ -442,17 +466,27 @@ void serialize_sample(std::ostream& out, const SampleTelemetry& record) {
     }
 }
 std::string control_result(const char* outcome, unsigned generation, const std::string& reason,
-                           shadow::Source owner) {
+                           shadow::Source owner, const shadow::ArtifactIdentity* incumbent = nullptr,
+                           const shadow::ArtifactIdentity* staged = nullptr, const std::string& run_id = {}) {
     std::ostringstream out;
     out << "{\"outcome\":\"" << outcome << "\",\"generation\":";
-    if (generation) out << generation;
+    if (generation || std::string_view(outcome) == "current") out << generation;
     else out << "null";
     out << ",\"reason\":";
     json_string(out, reason);
     out << ",\"active_owner\":";
     if (owner == shadow::Source::none) out << "null";
     else out << '"' << shadow::name(owner) << '"';
+    if (incumbent) {
+        out << ",\"incumbent\":";
+        artifact_json(out, incumbent);
+        out << ",\"staged_artifact\":";
+        artifact_json(out, staged);
+        out << ",\"producer_run_id\":";
+        json_string(out, run_id);
+    }
     out << '}';
+
     return out.str();
 }
 void control_event(Telemetry& telemetry, unsigned generation, std::uint64_t after, const std::string& event,
@@ -509,7 +543,7 @@ int main(int argc, char** argv) {
         std::string worker = "./build/shadow-worker", scenario = "rollback";
         std::string manifest, trace_path, control_socket, config_path;
         bool control_stdin = false, scenario_set = false, phase_timing = false;
-        bool no_telemetry = false, qnx_guest_profile = false;
+        bool no_telemetry = false, qnx_guest_profile = false, initialize_state = false;
         int output_fd = -1, live_range_fd = -1;
         unsigned stage_at = 20;
         unsigned samples = 180;
@@ -519,6 +553,7 @@ int main(int argc, char** argv) {
             if (option == "--help") {
                 std::cout << "Usage: shadow-demo [--worker PATH] [--scenario NAME] [--samples N]\n"
                              "  [--config PATH] (load service settings before CLI overrides)\n"
+                             "  [--initialize-state] (durable mode, create a new state directory)\n"
                              "  [--period-ms N] [--deadline-ms N] [--qualify N] [--probation N]\n"
                              "  [--candidate-manifest PATH --stage-at N] [--control-stdin] [--control-socket PATH]\n"
                              "  [--output-fd FD [--no-telemetry]] (dedicated pipe writer)\n"
@@ -534,6 +569,7 @@ int main(int argc, char** argv) {
                              "JSON Lines are written to stdout; diagnostics go to stderr.\n";
                 return 0;
             }
+            if (option == "--initialize-state") { initialize_state = true; continue; }
             if (option == "--qnx-guest-profile") { qnx_guest_profile = true; continue; }
             if (option == "--no-telemetry") { no_telemetry = true; continue; }
             if (option == "--phase-timing") { phase_timing = true; continue; }
@@ -579,7 +615,12 @@ int main(int argc, char** argv) {
             std::signal(SIGPIPE, SIG_IGN);
             AtomicPipe::prepare(STDERR_FILENO);
         }
-        Contract contract = config_path.empty() ? Contract{} : read_service_config(config_path);
+        const auto config = config_path.empty() ? ServiceConfig{} : read_service_config(config_path);
+        const bool rolling = config.deployment != DeploymentMode::single;
+        const bool durable = config.deployment == DeploymentMode::durable;
+        if (rolling && control_socket.empty()) throw std::invalid_argument("rolling deployment requires --control-socket");
+        if (initialize_state && !durable) throw std::invalid_argument("--initialize-state requires durable deployment");
+        Contract contract = config.contract;
         const unsigned period_ms = period_override.value_or(contract.period_ns / 1000000);
         const unsigned deadline_ms = deadline_override.value_or(contract.deadline_ns / 1000000);
         const unsigned qualify = qualify_override.value_or(contract.qualification_samples);
@@ -593,7 +634,7 @@ int main(int argc, char** argv) {
         if (live && scenario_set) throw std::invalid_argument("Live deployment and scenario modes are separate");
         if (!manifest.empty() && (!stage_at || stage_at >= samples))
             throw std::invalid_argument("Require 0 < stage-at < samples");
-        Supervisor supervisor(contract, !live);
+        Supervisor supervisor(contract, !live, durable);
         std::string candidate_mode = "good", baseline_mode = "baseline";
         unsigned fault_after = 2;
         if (live) { scenario = "live-deployment"; }
@@ -650,38 +691,78 @@ int main(int argc, char** argv) {
         std::signal(SIGINT, stop); std::signal(SIGTERM, stop);
         // Keep records alive until both dispatch threads have joined, including on exceptions.
         std::vector<PhaseTiming> phase_records(phase_timing ? std::min(samples, phase_timing_capacity) : 0);
-        auto baseline = std::make_unique<WorkerProcess>(worker, baseline_mode, fault_after);
+        StoredArtifact incumbent{{0, "baseline", "generation-0"}, worker, baseline_mode, {},
+                                 fault_after, WorkerLaunch::standard};
+        std::optional<DeploymentState> store;
+        if (durable) {
+            store.emplace(config.state_directory, initialize_state);
+            incumbent = initialize_state ? store->pin(std::move(incumbent)) : store->read_current();
+        }
+        auto baseline = std::make_unique<WorkerProcess>(incumbent.executable, incumbent.mode,
+                                                       incumbent.fault_after, incumbent.launch);
+        if (initialize_state) store->seed(incumbent);
+        else if (store) store->reconcile_objects(incumbent.identity);
+        StoredArtifact staging_artifact;
+        std::unique_ptr<CommitWriter> writer;
+        constexpr std::uint64_t storage_timeout_ns = 5000000000ULL;
+        bool commit_authorized = false, persistence_start_failed = false;
+        std::uint64_t stage_deadline_ns = 0, writer_deadline_ns = 0;
+        std::future<void> retiring;
+        const auto retire_rolling = [&](std::unique_ptr<WorkerProcess> previous, std::string object) {
+            return std::async(std::launch::async, [&store, previous = std::move(previous),
+                                                 object = std::move(object)]() mutable {
+                previous.reset();
+                if (store) store->discard_object(object);
+            });
+        };
         std::unique_ptr<WorkerProcess> candidate;
         if (!live) candidate = std::make_unique<WorkerProcess>(worker, candidate_mode, fault_after, candidate_launch);
         std::unique_ptr<CandidateStager> stager;
         std::deque<Sample> history;
         Commands commands;
-        unsigned generation = 0;
+        unsigned generation = incumbent.identity.generation;
         StagingStatus staging_status;
         std::optional<DeploymentControl> control;
-        if (!control_socket.empty()) control.emplace(control_socket);
+        if (!control_socket.empty()) control.emplace(control_socket, rolling);
         Source active_owner = Source::none;
         unsigned hook_exit_code = 0;
         std::string hook_result;
         const auto begin_stage = [&](const std::string& path, unsigned after_sequence) {
             // An asynchronous preparation failure can reach rejected before step()
             // reports the terminal decision. Reserve the generation until that reply.
-            if ((control && control->awaiting_result()) || stager || candidate || !supervisor.begin_staging())
+            if ((control && control->awaiting_result()) || stager || candidate || writer || retiring.valid() ||
+                generation == std::numeric_limits<unsigned>::max() || !supervisor.begin_staging())
                 return false;
             ++generation;
             staging_status = {};
+            staging_artifact = {};
+            persistence_start_failed = false;
+            stage_deadline_ns = monotonic_ns() + storage_timeout_ns;
             stager = std::make_unique<CandidateStager>(path,
-                std::vector<Sample>(history.begin(), history.end()), contract, candidate_launch);
+                std::vector<Sample>(history.begin(), history.end()), contract, candidate_launch, generation,
+                store ? &*store : nullptr);
             control_event(telemetry, generation, after_sequence, "stage_requested", "manifest_validation_pending");
             return true;
         };
+        // Cleanup still owns the slot after a known outcome is reported.
+        const auto cleanup_pending = [&]() {
+            const auto phase = supervisor.phase();
+            return rolling && (phase == Phase::idle || phase == Phase::rejected || phase == Phase::rolled_back) &&
+                (stager || writer || retiring.valid());
+        };
         const auto finish_hook = [&]() {
-            if (!hook_result.empty() && !stager) {
+            if (!hook_result.empty() && (rolling || !stager)) {
                 control->finish(hook_exit_code, hook_result);
                 hook_result.clear();
             }
         };
         const auto producer_run_id = std::to_string(baseline->pid()) + "-" + std::to_string(monotonic_ns());
+        const auto reply = [&](const char* outcome, unsigned number, const std::string& reason,
+                               const ArtifactIdentity* next = nullptr) {
+            return control_result(outcome, number, reason, active_owner,
+                                  rolling ? (next ? next : &incumbent.identity) : nullptr,
+                                  rolling ? &staging_artifact.identity : nullptr, producer_run_id);
+        };
         const char* delivery_error = nullptr;
         unsigned delivered_outputs = 0;
         unsigned shadow_qualification_omissions = 0;
@@ -704,6 +785,10 @@ int main(int argc, char** argv) {
         if (!range_input) {
             out << ",\"guarded_release_proof\":1";
         }
+        if (rolling) {
+            out << ",\"deployment\":\"" << (durable ? "durable" : "continuous") << "\",\"incumbent\":";
+            artifact_json(out, &incumbent.identity);
+        }
         if (qnx_guest_profile) out << ",\"candidate_launch_profile\":\"qnx-guest-16-mib\"";
         if (!trace.empty()) out << ",\"input_source\":\"sensor-trace-mm\"";
         if (range_input) out << ",\"input_source\":\"live-range-mm\"";
@@ -720,10 +805,19 @@ int main(int argc, char** argv) {
             const auto now = monotonic_ns();
             if (now < next_release) std::this_thread::sleep_for(std::chrono::nanoseconds(next_release - now));
             if (interrupted) break;
+            if (retiring.valid() && retiring.wait_for(std::chrono::nanoseconds::zero()) == std::future_status::ready)
+                retiring.get();
+            if (writer && supervisor.phase() != Phase::finalizing && writer->done()) {
+                writer.reset();
+                commit_authorized = false;
+            }
             // Observe completed preparation and transfer ownership only at an input boundary.
             if (stager) {
                 staging_status = stager->status();
                 if (supervisor.phase() == Phase::warming) {
+                    if (durable && staging_status.error.empty() && monotonic_ns() >= stage_deadline_ns) {
+                        staging_status.error = "state_preparation_timeout";
+                    }
                     if (!staging_status.error.empty()) {
                         supervisor.reject_staging(staging_status.error);
                         control_event(telemetry, generation, i - 1, "preparation_failed", staging_status.error, staging_status);
@@ -733,6 +827,7 @@ int main(int argc, char** argv) {
                         if (prepared.worker) {
                             staging_status = stager->status();
                             candidate = std::move(prepared.worker);
+                            staging_artifact = std::move(prepared.artifact);
                             supervisor.begin_shadowing(prepared.last_replayed);
                             control_event(telemetry, generation, i - 1, "replay_complete", "live_qualification_required", staging_status);
                         }
@@ -747,21 +842,29 @@ int main(int argc, char** argv) {
             if (command) {
                 if (command->rfind("stage ", 0) == 0 && command->size() > 6) {
                     if (!begin_stage(command->substr(6), i - 1))
-                        control_event(telemetry, generation, i - 1, "command_rejected", "deployment_busy_or_committed");
-                } else if (*command == "cancel" && supervisor.request_cancel()) {
+                        control_event(telemetry, generation, i - 1, "command_rejected",
+                                      cleanup_pending() ? "deployment_cleanup_pending" : "deployment_busy_or_committed");
+                } else if (*command == "cancel" && !commit_authorized && supervisor.request_cancel()) {
                     if (stager) stager->cancel();
                     control_event(telemetry, generation, i - 1, "cancel_requested", "operator_cancelled");
-                } else control_event(telemetry, generation, i - 1, "command_rejected", "invalid_command_or_phase");
+                } else {
+                    const bool too_late = *command == "cancel" && commit_authorized;
+                    control_event(telemetry, generation, i - 1, "command_rejected",
+                                  too_late ? "durable_commit_already_authorized" : "invalid_command_or_phase");
+                }
             }
             if (control) {
                 const auto request = control->request();
                 if (request) {
-                    if (supervisor.phase() == Phase::committed) {
-                        control->refuse(control_result("refused", 0, "deployment_already_committed", active_owner));
+                    if (*request == "current") {
+                        if (rolling) control->reply(0, reply("current", incumbent.identity.generation, "incumbent_identity"));
+                        else control->refuse(reply("refused", 0, "current_requires_rolling_deployment"));
+                    } else if (supervisor.phase() == Phase::committed) {
+                        control->refuse(reply("refused", 0, "deployment_already_committed"));
                     } else if (begin_stage(*request, i - 1)) {
                         control->accept(generation);
                     } else {
-                        control->refuse(control_result("refused", 0, "deployment_busy", active_owner));
+                        control->refuse(reply("refused", 0, cleanup_pending() ? "deployment_cleanup_pending" : "deployment_busy"));
                     }
                 }
             }
@@ -775,7 +878,7 @@ int main(int argc, char** argv) {
                     active_owner = Source::none;
                     if (control && control->awaiting_result() && hook_result.empty()) {
                         hook_exit_code = 6;
-                        hook_result = control_result("failed", generation, input_error, active_owner);
+                        hook_result = reply(commit_authorized ? "indeterminate" : "failed", generation, input_error);
                     }
                     break;
                 }
@@ -829,7 +932,31 @@ int main(int argc, char** argv) {
             const bool candidate_pending = split_output && supervisor.phase() == Phase::shadowing && cf.valid()
                 && cf.wait_for(std::chrono::nanoseconds::zero()) == std::future_status::timeout;
             if (cf.valid() && !candidate_pending) c = collect(cf, candidate_timing);
-            auto decision = supervisor.step(sample, b, c, candidate_pending);
+            DurableCommit durable_commit = commit_authorized ? DurableCommit::authorized : DurableCommit::waiting;
+            const char* persistence_reason = nullptr;
+            if (writer && supervisor.phase() == Phase::finalizing) {
+                switch (writer->status()) {
+                case CommitStatus::committed: durable_commit = DurableCommit::confirmed; break;
+                case CommitStatus::before_rename_failed:
+                    durable_commit = DurableCommit::retryable_failure; persistence_reason = writer->reason(); break;
+                case CommitStatus::after_rename_failed:
+                    durable_commit = DurableCommit::indeterminate; persistence_reason = writer->reason(); break;
+                case CommitStatus::writing:
+                case CommitStatus::prepared:
+                    if (monotonic_ns() >= writer_deadline_ns) {
+                        durable_commit = commit_authorized ? DurableCommit::indeterminate :
+                                                             DurableCommit::retryable_failure;
+                        persistence_reason = commit_authorized ? "state_pointer_publication_timeout" :
+                                                                 "state_pointer_prepare_timeout";
+                    }
+                    break;
+                }
+            }
+            if (persistence_start_failed) {
+                durable_commit = DurableCommit::retryable_failure;
+                persistence_reason = "state_writer_start_failed";
+            }
+            auto decision = supervisor.step(sample, b, c, candidate_pending, durable_commit, persistence_reason);
             // A result received before the deadline may still be published too late.
             // Do not describe receipt latency as end-to-end output latency.
             const auto selected_ns = monotonic_ns();
@@ -851,7 +978,13 @@ int main(int argc, char** argv) {
                        << "{\"type\":\"authoritative_output\",\"schema\":1,\"producer_run_id\":\"" << producer_run_id
                        << "\",\"sequence\":" << i << ",\"source\":\"" << name(decision.source)
                        << "\",\"position_m\":" << decision.output->position_m
-                       << ",\"deadline_ns\":" << deadline << "}\n";
+                       << ",\"deadline_ns\":" << deadline;
+                if (rolling) {
+                    record << ",\"output_artifact\":";
+                    artifact_json(record, decision.source == Source::candidate ?
+                                           &staging_artifact.identity : &incumbent.identity);
+                }
+                record << "}\n";
                 const auto bytes = record.str();
                 if (monotonic_ns() > deadline) {
                     delivery_error = "output_write_deadline_exceeded";
@@ -868,13 +1001,36 @@ int main(int argc, char** argv) {
                         }
                     }
                 }
-                if (delivery_error) supervisor.stop_output(delivery_error);
+                if (delivery_error) {
+                    auto stopped = supervisor.stop_output(delivery_error);
+                    if (rolling) {
+                        decision.event = std::move(stopped.event);
+                        decision.reason = std::move(stopped.reason);
+                    }
+                }
             }
             bool shadow_qualification_omitted = false;
             if (candidate_pending) {
                 c = collect(cf, candidate_timing);
                 shadow_qualification_omitted = supervisor.finish_pending_candidate(sample, c, decision);
                 if (shadow_qualification_omitted) ++shadow_qualification_omissions;
+            }
+            if (supervisor.phase() == Phase::finalizing) {
+                if (!writer) {
+                    try {
+                        writer_deadline_ns = monotonic_ns() + storage_timeout_ns;
+                        writer = std::make_unique<CommitWriter>(*store, staging_artifact);
+                    } catch (const std::exception&) {
+                        // No rename was authorized. On the next sample roll back with a fresh incumbent estimate.
+                        persistence_start_failed = true;
+                    }
+                } else if (!commit_authorized && writer->status() == CommitStatus::prepared) {
+                    writer->authorize();
+                    commit_authorized = true;
+                    writer_deadline_ns = monotonic_ns() + storage_timeout_ns;
+                }
+            } else if (writer && !commit_authorized) {
+                writer->discard();
             }
             active_owner = supervisor.phase() == Phase::failed ? Source::none : decision.source;
             if (control) {
@@ -885,7 +1041,10 @@ int main(int argc, char** argv) {
                         state == Phase::rolled_back || state == Phase::failed) {
                         hook_exit_code = state == Phase::committed ? 0 :
                             state == Phase::rejected ? 2 : state == Phase::rolled_back ? 3 : 6;
-                        hook_result = control_result(name(state), generation, reason, active_owner);
+                        const bool needs_reconciliation = state == Phase::failed && commit_authorized &&
+                            durable_commit != DurableCommit::retryable_failure;
+                        hook_result = reply(needs_reconciliation ? "indeterminate" : name(state), generation, reason,
+                                            state == Phase::committed ? &staging_artifact.identity : nullptr);
                     }
                 }
             }
@@ -896,7 +1055,8 @@ int main(int argc, char** argv) {
                 baseline ? baseline->pid() : -1, candidate ? candidate->pid() : -1,
                 start, next_release, selected_ns, previous_work_completed_ns, publication_miss,
                 static_cast<bool>(range_input), split_output, shadow_qualification_omitted, output_delivered,
-                delivery_error,
+                delivery_error, rolling ? &incumbent.identity : nullptr,
+                rolling ? &staging_artifact.identity : nullptr,
             };
             serialize_sample(out, record);
             if (phase) phase->flush_start_ns = monotonic_ns();
@@ -904,11 +1064,22 @@ int main(int argc, char** argv) {
             telemetry.emit();
             if (phase) phase->flush_end_ns = monotonic_ns();
             // Retire children after the decision. They cannot publish directly.
+            if (rolling && supervisor.phase() == Phase::committed) {
+                retiring = retire_rolling(std::move(baseline), std::move(incumbent.identity.object));
+                baseline = std::move(candidate);
+                supervisor.adopt_committed();
+                incumbent = std::move(staging_artifact);
+                staging_artifact = {};
+                active_owner = Source::baseline;
+            }
             const bool retire_candidate = candidate && !supervisor.needs_candidate();
             const bool retire_baseline = baseline && !supervisor.needs_baseline();
             if (retire_candidate || retire_baseline) {
                 const auto retirement_start_ns = monotonic_ns();
-                if (retire_candidate) retire(candidate, candidate_timing);
+                if (retire_candidate && rolling && !retiring.valid())
+                    retiring = retire_rolling(std::move(candidate), supervisor.phase() == Phase::failed ?
+                                              std::string{} : staging_artifact.identity.object);
+                else if (retire_candidate) retire(candidate, candidate_timing);
                 if (retire_baseline) retire(baseline, baseline_timing);
                 const auto retirement_ns = monotonic_ns() - retirement_start_ns;
                 ++worker_retirement_samples;
@@ -921,13 +1092,17 @@ int main(int argc, char** argv) {
                 ? next_live_read_ns(sample.acquired_ns, previous_work_completed_ns, contract.period_ns)
                 : next_grid_release_ns(start, sample.acquired_ns, previous_work_completed_ns, contract.period_ns);
         }
+        if (split_output) ::close(output_fd);
         if (control) {
+            finish_hook();
             stager.reset();
+            finish_hook();
+            writer.reset();
+            if (retiring.valid()) retiring.get();
             finish_hook();
             control.reset();
         }
         std::uint64_t telemetry_deadline_ns = 0;
-        if (split_output) ::close(output_fd);
         if (bounded_telemetry) {
             telemetry_deadline_ns = monotonic_ns() + telemetry_shutdown_grace_ns;
             telemetry.drain(telemetry_deadline_ns);
@@ -977,6 +1152,10 @@ int main(int argc, char** argv) {
             if (delivery_error) json_string(out, delivery_error);
             else out << "null";
         }
+        if (rolling) {
+            out << ",\"incumbent\":";
+            artifact_json(out, &incumbent.identity);
+        }
         if (range_input) {
             out << ",\"input_error\":";
             if (input_error) json_string(out, input_error); else out << "null";
@@ -1003,6 +1182,8 @@ int main(int argc, char** argv) {
             std::cerr << "shadow-demo: " << input_error << " expected_sequence=" << continuity.acquired + 1 << '\n';
             return 5;
         }
+        if (rolling && supervisor.phase() == Phase::failed)
+            std::cerr << "shadow-demo: rolling service stopped; query current after recovery\n";
         return interrupted ? 130 : (supervisor.phase() == Phase::failed ? 3 : 0);
     } catch (const std::exception& error) {
         std::cerr << "shadow-demo: " << error.what() << '\n'; return 2;

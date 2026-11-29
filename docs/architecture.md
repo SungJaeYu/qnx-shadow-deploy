@@ -130,7 +130,9 @@ processes.
 
 Each selected result gets one authoritative JSONL record with
 `type: "authoritative_output"`, `schema: 1`, `producer_run_id`, `sequence`,
-`source`, `position_m`, and `deadline_ns`. The deadline uses
+`source`, `position_m`, and `deadline_ns`. Rolling deployment modes add
+`output_artifact` with the worker identity associated with that result.
+The deadline uses
 `CLOCK_MONOTONIC` on the broker host. The broker checks this deadline before
 an atomic write of at most the pipe's `_PC_PIPE_BUF`. It does not retry. A
 full pipe, a disconnected reader, a write error or an expired write budget

@@ -64,6 +64,7 @@ function addEvent(row) {
 const roles = {
   idle: ["Active", "Not attached"], warming: ["Active", "Preparing state"],
   shadowing: ["Active", "Shadow"], probation: ["Standby", "Active"],
+  finalizing: ["Standby", "Active"],
   committed: ["Retired", "Active"], rejected: ["Active", "Rejected"],
   rolled_back: ["Active", "Retired"], failed: ["Stopped", "Stopped"]
 };

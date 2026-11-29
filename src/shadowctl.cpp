@@ -55,7 +55,7 @@ private:
     std::uint64_t deadline_ns_;
 };
 
-int deploy(const sockaddr_un& address, std::string request, unsigned timeout_ms) {
+int send_request(const sockaddr_un& address, std::string request, unsigned timeout_ms) {
     const auto fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd == -1) return unknown(0, "broker_unreachable");
     const Connection connection(fd, timeout_ms);
@@ -70,6 +70,7 @@ int deploy(const sockaddr_un& address, std::string request, unsigned timeout_ms)
             return unknown(0, "broker_unreachable");
     }
 
+    const bool current = request == "current";
     request.push_back('\n');
     std::string_view unsent(request);
     while (!unsent.empty() && connection.wait(POLLOUT)) {
@@ -97,7 +98,7 @@ int deploy(const sockaddr_un& address, std::string request, unsigned timeout_ms)
             if (line.size() > 3 && line[1] == ' ' && line[2] == '{' && line.back() == '}') {
                 const int code = line.front() - '0';
                 if ((generation && (code == 0 || code == 2 || code == 3 || code == 6)) ||
-                    (!generation && code == 4)) {
+                    (!generation && (code == 4 || (current && code == 0)))) {
                     std::cout << line.substr(2) << '\n';
                     return code;
                 }
@@ -110,6 +111,7 @@ int deploy(const sockaddr_un& address, std::string request, unsigned timeout_ms)
 
 void usage(std::ostream& out) {
     out << "Usage: shadowctl [--socket PATH] deploy /absolute/candidate.manifest --wait [--timeout-ms N]\n"
+           "       shadowctl [--socket PATH] current\n"
            "The socket path may also be set via SHADOW_CONTROL_SOCKET. Default timeout: 30000 ms.\n";
 }
 } // namespace
@@ -126,23 +128,25 @@ int main(int argc, char** argv) {
         argv += 2;
     }
     unsigned timeout_ms = default_timeout_ms;
-    if ((argc != 4 && argc != 6) || !socket_path || std::string_view(argv[1]) != "deploy" ||
-        std::string_view(argv[3]) != "--wait" ||
-        (argc == 6 && (std::string_view(argv[4]) != "--timeout-ms" ||
-                      !parse_number(argv[5], timeout_ms) || timeout_ms > max_timeout_ms))) {
+    const bool current = argc == 2 && std::string_view(argv[1]) == "current";
+    const bool deploy = (argc == 4 || argc == 6) && std::string_view(argv[1]) == "deploy" &&
+        std::string_view(argv[3]) == "--wait";
+    const bool timeout_valid = argc != 6 || (std::string_view(argv[4]) == "--timeout-ms" &&
+        parse_number(argv[5], timeout_ms) && timeout_ms <= max_timeout_ms);
+    if (!socket_path || (!current && (!deploy || !timeout_valid))) {
         usage(std::cerr);
         return 1;
     }
-    const std::string manifest(argv[2]);
-    if (manifest.empty() || manifest.front() != '/' || manifest.size() > shadow::control_path_limit ||
-        manifest.find('\n') != std::string::npos) {
+    const std::string manifest = current ? "current" : argv[2];
+    if (!current && (manifest.empty() || manifest.front() != '/' || manifest.size() > shadow::control_path_limit ||
+        manifest.find('\n') != std::string::npos)) {
         std::cerr << "shadowctl: manifest must be an absolute path of at most 4096 bytes without a newline\n";
         return 1;
     }
 
     std::signal(SIGPIPE, SIG_IGN);
     try {
-        return deploy(shadow::control_address(socket_path), manifest, timeout_ms);
+        return send_request(shadow::control_address(socket_path), manifest, timeout_ms);
     } catch (const std::invalid_argument& error) {
         std::cerr << "shadowctl: " << error.what() << '\n';
         return 1;

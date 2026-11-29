@@ -44,6 +44,7 @@ const char* name(Phase p) {
     case Phase::warming: return "warming";
     case Phase::shadowing: return "shadowing";
     case Phase::probation: return "probation";
+    case Phase::finalizing: return "finalizing";
     case Phase::committed: return "committed";
     case Phase::rejected: return "rejected";
     case Phase::rolled_back: return "rolled_back";
@@ -59,7 +60,7 @@ const char* name(Source s) {
     }
     return "none";
 }
-Supervisor::Supervisor(Contract c, bool candidate_started) : contract_(c),
+Supervisor::Supervisor(Contract c, bool candidate_started, bool durable) : contract_(c), durable_(durable),
     phase_(candidate_started ? Phase::shadowing : Phase::idle) {
     if (!std::isfinite(c.residual_allowance_m) || c.residual_allowance_m < 0 ||
         !c.residual_excess_samples)
@@ -84,6 +85,12 @@ bool Supervisor::begin_staging() {
     pending_event_ = "candidate_staged"; pending_reason_ = "state_preparation_started";
     return true;
 }
+void Supervisor::adopt_committed() {
+    if (phase_ != Phase::committed) throw std::logic_error("Candidate is not committed");
+    last_baseline_ = std::move(last_candidate_);
+    baseline_residual_ = std::move(candidate_residual_);
+    phase_ = Phase::idle;
+}
 void Supervisor::begin_shadowing(const Estimate& last_replayed) {
     if (phase_ != Phase::warming) throw std::logic_error("Candidate is not warming");
     phase_ = Phase::shadowing; last_candidate_ = last_replayed;
@@ -95,7 +102,8 @@ void Supervisor::reject_staging(const std::string& reason) {
     pending_event_ = "candidate_rejected"; pending_reason_ = reason;
 }
 bool Supervisor::request_cancel() {
-    if (phase_ != Phase::warming && phase_ != Phase::shadowing && phase_ != Phase::probation) return false;
+    if (phase_ != Phase::warming && phase_ != Phase::shadowing && phase_ != Phase::probation &&
+        phase_ != Phase::finalizing) return false;
     cancel_requested_ = true; return true;
 }
 std::string check_observation(const Sample& s, const Observation& o,
@@ -120,7 +128,8 @@ std::string check_observation(const Sample& s, const Observation& o,
         return "position_step_exceeded";
     return "ok";
 }
-Decision Supervisor::step(const Sample& s, const Observation& b, const Observation& c, bool candidate_pending) {
+Decision Supervisor::step(const Sample& s, const Observation& b, const Observation& c, bool candidate_pending,
+                          DurableCommit commit, const char* persistence_reason) {
     Decision d;
     d.event = std::move(pending_event_); pending_event_.clear();
     d.reason = std::move(pending_reason_); pending_reason_.clear();
@@ -153,7 +162,7 @@ Decision Supervisor::step(const Sample& s, const Observation& b, const Observati
 
     if (cancel_requested_) {
         cancel_requested_ = false;
-        phase_ = phase_ == Phase::probation ? Phase::rolled_back : Phase::rejected;
+        phase_ = phase_ == Phase::probation || phase_ == Phase::finalizing ? Phase::rolled_back : Phase::rejected;
         d.event = "candidate_cancelled"; d.reason = "operator_cancelled";
     }
 
@@ -176,7 +185,15 @@ Decision Supervisor::step(const Sample& s, const Observation& b, const Observati
             ++qualified_;
         }
     }
-    if (phase_ == Phase::probation) {
+    const bool finalizing = phase_ == Phase::finalizing;
+    if (finalizing && commit == DurableCommit::indeterminate) {
+        fail(persistence_reason ? persistence_reason : "durable_commit_indeterminate"); return finish();
+    }
+    if (finalizing && (commit == DurableCommit::authorized || commit == DurableCommit::confirmed) &&
+        (!candidate_ok || !baseline_ok || !has_rollback_margin(b.estimate, c.estimate, sample_interval_ns, contract_))) {
+        fail("durable_commit_live_check_failed"); return finish();
+    }
+    if (phase_ == Phase::probation || finalizing) {
         if (!candidate_ok) {
             if (!baseline_ok) { fail("no_valid_fallback"); return finish(); }
             phase_ = Phase::rolled_back; d.event = "candidate_rolled_back"; d.reason = d.candidate_check;
@@ -185,14 +202,25 @@ Decision Supervisor::step(const Sample& s, const Observation& b, const Observati
             fail("standby_" + d.baseline_check); return finish();
         } else if (!has_rollback_margin(b.estimate, c.estimate, sample_interval_ns, contract_)) {
             phase_ = Phase::rolled_back; d.event = "candidate_rolled_back"; d.reason = "rollback_margin_exceeded";
+        } else if (finalizing) {
+            if (commit == DurableCommit::retryable_failure) {
+                phase_ = Phase::rolled_back; d.event = "candidate_rolled_back";
+                d.reason = persistence_reason ? persistence_reason : "durable_commit_write_failed";
+            } else if (commit == DurableCommit::confirmed) {
+                phase_ = Phase::committed; d.event = "candidate_committed"; d.reason = "durable_commit_confirmed";
+            }
         } else if (++probation_ >= contract_.probation_samples) {
-            phase_ = Phase::committed; d.event = "candidate_committed"; d.reason = "probation_passed";
+            if (durable_) {
+                phase_ = Phase::finalizing; d.event = "candidate_finalizing"; d.reason = "probation_passed";
+            } else {
+                phase_ = Phase::committed; d.event = "candidate_committed"; d.reason = "probation_passed";
+            }
         }
     }
     if (phase_ == Phase::committed) {
         if (!candidate_ok) { fail("candidate_" + d.candidate_check); return finish(); }
         d.source = Source::candidate; d.output = c.estimate;
-    } else if (phase_ == Phase::probation) {
+    } else if (phase_ == Phase::probation || phase_ == Phase::finalizing) {
         d.source = Source::candidate; d.output = c.estimate;
     } else {
         if (!baseline_ok) { fail("baseline_" + d.baseline_check); return finish(); }

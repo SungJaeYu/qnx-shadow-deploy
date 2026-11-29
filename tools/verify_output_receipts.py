@@ -140,6 +140,12 @@ def assess_receipts(rows, receipts, phase_rows=()):
         advertised = record.get("deadline_ns")
         check(record.get("source") in ("baseline", "candidate") and finite(record.get("position_m"))
               and integer(advertised, deadline_ns), f"receipt {sequence}: invalid authority record")
+        if meta.get("deployment") in ("continuous", "durable"):
+            artifact = record.get("output_artifact")
+            check(isinstance(artifact, dict) and integer(artifact.get("generation"), 0) and
+                  isinstance(artifact.get("label"), str) and bool(artifact["label"]) and
+                  isinstance(artifact.get("object"), str) and bool(artifact["object"]),
+                  f"receipt {sequence}: invalid output artifact identity")
         check(integer(received_ns, previous_time), f"receipt {sequence}: invalid or out-of-order receive timestamp")
         check(received_ns >= advertised - deadline_ns, f"receipt {sequence}: receive timestamp precedes acquisition")
         previous_time = received_ns
@@ -148,7 +154,9 @@ def assess_receipts(rows, receipts, phase_rows=()):
             sample = samples[sequence]
             check(sample.get("output_delivered", True) is True and sample.get("publication_miss") is False
                   and record["source"] == sample.get("source") and finite(sample.get("output"))
-                  and record["position_m"] == sample["output"], f"receipt {sequence}: authority identity mismatch")
+                  and record["position_m"] == sample["output"]
+                  and record.get("output_artifact") == sample.get("output_artifact"),
+                  f"receipt {sequence}: authority identity mismatch")
             inferred_origins.add(advertised - deadline_ns - sample["acquired_offset_ns"])
             identity_matches += 1
 

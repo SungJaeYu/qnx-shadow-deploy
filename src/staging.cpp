@@ -1,4 +1,5 @@
 #include "shadow/staging.hpp"
+#include "shadow/deployment_state.hpp"
 #include <algorithm>
 #include "shadow/io.hpp"
 #include <cerrno>
@@ -33,6 +34,15 @@ const char* native_os() {
 #else
     return "unsupported";
 #endif
+}
+bool valid_artifact_label(const std::string& label) {
+    return !label.empty() && label.size() <= 64 && label.find_first_not_of(
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") == std::string::npos;
+}
+bool valid_worker_mode(const std::string& mode) {
+    const std::vector<std::string> modes{"good", "baseline", "bad-units", "delay", "crash", "nan",
+                                         "stale", "bad-header", "offset"};
+    return std::find(modes.begin(), modes.end(), mode) != modes.end();
 }
 CandidateManifest read_manifest(const std::string& path) {
     // Do not open a FIFO or wait on a device masquerading as a local manifest.
@@ -85,8 +95,7 @@ CandidateManifest read_manifest(const std::string& path) {
     CandidateManifest result{fields.at("artifact"), fields.at("executable"), fields.at("mode"),
         number("replay_samples", history_capacity), number("fault_after", 1000000)};
     if (!result.replay_samples) throw std::runtime_error("manifest_invalid_replay_window");
-    if (result.artifact.size() > 64 || result.artifact.find_first_not_of(
-        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") != std::string::npos)
+    if (!valid_artifact_label(result.artifact))
         throw std::runtime_error("manifest_invalid_artifact_id");
     if (result.executable.find('\0') != std::string::npos)
         throw std::runtime_error("manifest_invalid_executable");
@@ -96,10 +105,7 @@ CandidateManifest read_manifest(const std::string& path) {
     }
     if (stat(result.executable.c_str(), &info) || !S_ISREG(info.st_mode) || access(result.executable.c_str(), X_OK))
         throw std::runtime_error("manifest_executable_unavailable");
-    const std::vector<std::string> modes{"good", "baseline", "bad-units", "delay", "crash", "nan", "stale", "bad-header", "offset"};
-    bool known = false;
-    for (const auto& mode : modes) if (result.mode == mode) known = true;
-    if (!known) throw std::runtime_error("manifest_unknown_worker_mode");
+    if (!valid_worker_mode(result.mode)) throw std::runtime_error("manifest_unknown_worker_mode");
     return result;
 }
 
@@ -110,22 +116,33 @@ struct CandidateStager::Impl {
     std::unique_ptr<WorkerProcess> worker;
     std::optional<Estimate> previous;
     StagingStatus state;
-    bool stopping = false, busy = true;
+    StoredArtifact artifact;
+    bool stopping = false, busy = true, transferred = false;
     std::uint64_t enqueued = 0;
     std::thread thread;
 
     void run(const std::string& path, const std::vector<Sample>& history, const Contract& contract,
-             WorkerLaunch launch) {
+             WorkerLaunch launch, unsigned generation, const DeploymentState* store) {
+        std::string object;
         try {
             const auto start = monotonic_ns();
             const auto manifest = read_manifest(path);
             if (history.size() < manifest.replay_samples) throw std::runtime_error("insufficient_replay_history");
-            auto started = std::make_unique<WorkerProcess>(manifest.executable, manifest.mode,
-                                                           manifest.fault_after, launch);
+            StoredArtifact prepared{{generation, manifest.artifact, "generation-" + std::to_string(generation)},
+                                    manifest.executable, manifest.mode, {}, manifest.fault_after, launch};
+            if (store) {
+                prepared = store->pin(std::move(prepared));
+                object = prepared.identity.object;
+                std::lock_guard<std::mutex> lock(mutex);
+                if (stopping) throw std::runtime_error("state_preparation_cancelled");
+            }
+            auto started = std::make_unique<WorkerProcess>(prepared.executable, prepared.mode,
+                                                           prepared.fault_after, prepared.launch);
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 state.pid = started->pid(); state.artifact = manifest.artifact;
                 worker = std::move(started);
+                artifact = std::move(prepared);
                 // Live samples may have arrived while startup was in progress.
                 queue.insert(queue.begin(), history.end() - manifest.replay_samples, history.end());
                 if (queue.size() > history_capacity) { state.error = "replay_backlog_overflow"; stopping = true; }
@@ -164,16 +181,22 @@ struct CandidateStager::Impl {
         }
         // Cleanup can wait for an exchange or startup timeout, never on the broker's loop.
         worker.reset();
+        bool discard = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            discard = store && !transferred;
+        }
+        if (discard) store->discard_object(object);
         std::lock_guard<std::mutex> lock(mutex);
         state.done = true;
     }
 };
 CandidateStager::CandidateStager(std::string manifest, std::vector<Sample> history, Contract contract,
-                                 WorkerLaunch launch)
+                                 WorkerLaunch launch, unsigned generation, const DeploymentState* store)
     : impl_(std::make_unique<Impl>()) {
     if (!history.empty()) impl_->enqueued = history.back().sequence;
-    impl_->thread = std::thread([this, manifest = std::move(manifest), history = std::move(history), contract, launch] {
-        impl_->run(manifest, history, contract, launch);
+    impl_->thread = std::thread([this, manifest = std::move(manifest), history = std::move(history), contract, launch, generation, store] {
+        impl_->run(manifest, history, contract, launch, generation, store);
     });
 }
 CandidateStager::~CandidateStager() {
@@ -200,7 +223,8 @@ PreparedCandidate CandidateStager::take_if_ready(std::uint64_t through_sequence)
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (impl_->stopping || impl_->busy || !impl_->queue.empty() || !impl_->worker || !impl_->previous ||
         impl_->state.through_sequence != through_sequence) return {};
+    impl_->transferred = true;
     impl_->stopping = true; impl_->cv.notify_one();
-    return {std::move(impl_->worker), *impl_->previous};
+    return {std::move(impl_->worker), *impl_->previous, std::move(impl_->artifact)};
 }
 } // namespace shadow

@@ -10,7 +10,7 @@ import struct
 
 EXECUTABLES = (
     "shadow-demo", "shadow-worker", "shadow-candidate", "shadowctl", "policy-tests",
-    "staging-tests", "qnx-ipc-tests", "qnx-ipc-receiver",
+    "staging-tests", "qnx-ipc-tests", "qnx-ipc-receiver", "qnx-worker-lifetime-tests",
 )
 
 

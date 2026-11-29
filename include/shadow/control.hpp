@@ -13,19 +13,21 @@ bool configure_control_fd(int fd);
 
 class DeploymentControl {
 public:
-    explicit DeploymentControl(const std::string& path);
+    explicit DeploymentControl(const std::string& path, bool recover_stale = false);
     ~DeploymentControl();
     DeploymentControl(const DeploymentControl&) = delete;
     DeploymentControl& operator=(const DeploymentControl&) = delete;
 
     std::optional<std::string> request();
     void accept(unsigned generation);
+    void reply(unsigned exit_code, const std::string& result);
     void refuse(const std::string& result);
     bool awaiting_result() const { return waiter_ != -1; }
     void finish(unsigned exit_code, const std::string& result);
 
 private:
     std::string path_;
+    int lease_ = -1;
     int listener_ = -1;
     int reader_ = -1;
     int waiter_ = -1;
