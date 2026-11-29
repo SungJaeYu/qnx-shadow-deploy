@@ -4,4 +4,6 @@ QNX-x86_64-QEMU	B-corrected-*	mixed legacy state broker overlay on a5a9d7d kit	5
 QNX-x86_64-QEMU	B-first-byte-*	stock a5a9d7d	552e87f016d691509a10abf9e6697c4d4068cbace1f1877547c11ec0f072394c		80f46d3a93ade5fb1695e182f51c0211633f63bcd5f95231db0d8f5e4e80ef97	qnx-range-ab.tar.gz
 QNX-x86_64-QEMU	A-original	stock a5a9d7d	552e87f016d691509a10abf9e6697c4d4068cbace1f1877547c11ec0f072394c		3051db9a87383f8f583c9411fec8a62e7d518308b4fb06c5dc40c10724188d1f	qnx-range-ab.tar.gz
 QNX-x86_64-QEMU	B-*	stock a5a9d7d	552e87f016d691509a10abf9e6697c4d4068cbace1f1877547c11ec0f072394c		80f46d3a93ade5fb1695e182f51c0211633f63bcd5f95231db0d8f5e4e80ef97	qnx-b-followup.tar.gz
+QNX-x86_64-QEMU	results-stock-*	clean exact tree 2f89b60, stock collector	8d47e4201f43492dbb24bd72c6fb3661637a7ea13b2f05239752b00892e3b614		bea7cf42cf1116f4f8adb8ac4c5747748e9f4934ad99c3dcc1682dca75699c2e	qnx-2f89b60-combined.tar.gz
+QNX-x86_64-QEMU	results-150-110-*	clean exact tree 2f89b60, supplemental recovery collector	8d47e4201f43492dbb24bd72c6fb3661637a7ea13b2f05239752b00892e3b614		6a22f3af1cb1c57b086d33960967cd699b0b1d499539e0e303a1ec7b104ab1ce	qnx-2f89b60-combined.tar.gz
 QNX-x86_64-QEMU	*	stock a5a9d7d	552e87f016d691509a10abf9e6697c4d4068cbace1f1877547c11ec0f072394c		3051db9a87383f8f583c9411fec8a62e7d518308b4fb06c5dc40c10724188d1f	qnx-a5a9-final.tar.gz

@@ -31,7 +31,7 @@ The host build used Apple Clang 21.0.0, CMake 4.3.3 and Debug mode. The QNX buil
 | QNX AArch64 | `bash tools/qnx_container.sh board-build` | `kit-aarch64.tar.gz` | `623d5f46904add8ef7539fff9e40fc07c6ac44f3c40192d0a7f2559f38411851` |
 | QNX AArch64 UART | AArch64 build plus debug-symbol stripping | `kit-aarch64-uart.tar.gz` | `7f78084f37a0762252d584665045efd29ac17844610de28782f152a2f4d9de93` |
 
-The kits and original capture bundles are kept under local `artifacts/qualification-a5a9d7d/`. Only derived case results are tracked here. The clean repeat built both native architectures at `2f89b60f9203c0ac94b6a6f51b610b7c3543351b`, tree `55403bd6f04339349c2e02cd3d2f367f9ac9df66`. The separate AArch64 and x86-64 stripped archives have SHA-256 `f0f98bcb92269f19cd32a7b457b1cae050b356a8033f2080a1dfb6ca3732f858` and `8d47e4201f43492dbb24bd72c6fb3661637a7ea13b2f05239752b00892e3b614`, respectively. These are build identities pending target results.
+The kits and original capture bundles are kept under local `artifacts/qualification-a5a9d7d/`. Only derived case results are tracked here. The clean repeat built both native architectures at `2f89b60f9203c0ac94b6a6f51b610b7c3543351b`, tree `55403bd6f04339349c2e02cd3d2f367f9ac9df66`. The separate AArch64 and x86-64 stripped archives have SHA-256 `f0f98bcb92269f19cd32a7b457b1cae050b356a8033f2080a1dfb6ca3732f858` and `8d47e4201f43492dbb24bd72c6fb3661637a7ea13b2f05239752b00892e3b614`, respectively. The x86-64 kit was executed in the clean native repeat below. Additional AArch64 results are pending.
 
 ## Platform results
 
@@ -80,13 +80,26 @@ Use a unique output directory on the QNX6 volume. For example, `sh /data/kit-x86
 | B rolling with legacy-state broker overlay | Live phase 100/100 and durable commits at 35 and 81. Restore stopped before any of 20 requested receipts with `state_invalid_descriptor`. |
 | B crash with legacy-state broker overlay | Stopped stale after 20/100, before the requested kill. |
 
-Collector A and all stock binaries came from the installed `a5a9d7d` kit. Collector B is the readiness-only experiment with SHA-256 `80f46d3a93ade5fb1695e182f51c0211633f63bcd5f95231db0d8f5e4e80ef97`. The two B overlay captures replace the broker ELF only, SHA-256 `e1e2da62da9615b1fd2ca6e6e3209d73b8e3eec1cd98813ee5da1789f98a6272`. That broker compiled with an older `deployment_state.cpp` matching the legacy state writer and lacking `shadow-state-4`. The observed rolling state was `shadow-state-2` with an empty mode. Both rows are marked mixed-source and carry no verdict on the merged tree. A clean, immutable native repeat is pending consolidation.
+Collector A and all stock binaries came from the installed `a5a9d7d` kit. Collector B is the readiness-only experiment with SHA-256 `80f46d3a93ade5fb1695e182f51c0211633f63bcd5f95231db0d8f5e4e80ef97`. The two B overlay captures replace the broker ELF only, SHA-256 `e1e2da62da9615b1fd2ca6e6e3209d73b8e3eec1cd98813ee5da1789f98a6272`. That broker compiled with an older `deployment_state.cpp` matching the legacy state writer and lacking `shadow-state-4`. The observed rolling state was `shadow-state-2` with an empty mode. Both rows are marked mixed-source and carry no verdict on the merged tree. The following clean, immutable native repeat has separate provenance.
 
 | QEMU capture archive | Bytes | SHA-256 |
 | --- | ---: | --- |
 | `qnx-a5a9-final.tar.gz` | 752899 | `f239f6b775baf43bdc5f0e3c22150f779cc6173ae399b8c03a42ba6349137277` |
 | `qnx-range-ab.tar.gz` | 88914 | `6316c2c4c7db6a00294ccee26f7ac2ec2ef04cfe8f0d0528e8c9b505385ba1e3` |
 | `qnx-b-followup.tar.gz` | 307929 | `a0f29a3f3be3513d943bb5df72e0eda0630cadaff39b66596a6170ec90ca776c` |
+
+#### QEMU repeat from clean tree 2f89b60
+
+The [clean QEMU aggregate](application-qualification-qemu-clean.tsv) records four captures from the full `2f89b60` kit, with no broker overlay. The platform used QNX 8.0.0 x86-64, QEMU TCG, two vCPUs and 1 GiB of guest memory. Standard workers processed synthetic temperature inputs. An independent receiver used the same target clock. The 146,029-byte export `qnx-2f89b60-combined.tar.gz` matched SHA-256 `3a436c01dcb60ed4597f3976e4e278f4f3c92a1d713173f7a8384e424cb106fd`.
+
+| Period / deadline / IPC (ms) | Case | Observed disposition |
+| --- | --- | --- |
+| 50 / 30 / 22.5 | Rolling | Stopped on `application_input_stale` after 20 receipts. No first commit or restart. |
+| 50 / 30 / 22.5 | Crash-restart | Accepted 21 inputs and produced 20 receipts. The baseline exceeded its worker deadline at 21. The planned broker kill was unreached. |
+| 150 / 110 / 82.5 | Rolling | Durable commits at 28 and 56. The live broker produced 100/100 receipts, and a separate broker with a new run ID produced 20/20 after restart. Its first receipt carried `temperature-v3`, generation 2, as baseline authority. Decision, accepted write-return and receipt timing covered all 120 inputs across the two processes. |
+| 150 / 110 / 82.5 | Crash-restart | Both commits completed, then the broker was killed at 80 and its old incumbent was observed absent. The live run produced 80 consecutive receipts. Decision timing was recovered from sample telemetry, with no live phase records or accepted write-return timing. Restart exited 2 on control socket bind with `Address already in use`, before any of 20 requested receipts. The endpoint owner is unresolved. |
+
+The supplemental collector used a 120 s watchdog and the 150/110/82.5 ms workload. Ordinary restart provides functional recovery evidence under those conditions. It is separate from the failed stock 50/30 runs and the failed post-kill restart. The surviving `shadow-state-4` descriptor named v3 after the kill. Restart produced no authority output.
 
 ### QNX AArch64 Raspberry Pi 4
 
@@ -108,7 +121,7 @@ All 515 accepted inputs produced consecutive independent receipts with the corre
 
 The original candidate and delay recipes staged after sample 12 with a manifest requiring 16 replay samples. Both preparations failed with `insufficient_replay_history` after sample 13, and sample 14 recorded the rejection. The incumbent owned all 65 receipts in each run. No candidate IPC delay ran. In the other five cases the default scenario used the built-in candidate for samples 6–9 and returned to baseline at sample 10 with `worker_disconnected`. The malformed case passed its expected fault boundary, while the generic whole-workload verifier failed because processing halted before all 40 planned inputs.
 
-Temperature, structured interlock, durable rolling, recovery and live external I/O remain separate from this fallback range matrix. Additional clean native runs are pending consolidation.
+Temperature, structured interlock, durable rolling, recovery and live external I/O remain separate from this fallback range matrix. Additional clean Pi runs are pending consolidation.
 
 ## Earlier evidence and open limits
 
@@ -116,6 +129,6 @@ The original `7be1db5084f6f352e634487748c6898546f94217` host captures are retain
 
 Early QNX collection encountered shell argument expansion under nounset, which stopped the collector before broker startup. A later durable launch reached the broker and failed when the QNX6 filesystem query used a directory-only descriptor. The final native build queries the held regular-file lock and checks that it belongs to the same volume. Both earlier attempts remain separate from measurements at the final source. [Collector portability change](https://github.com/SungJaeYu/qnx-shadow-deploy/commit/fe3e12655b197809d7cbb569df71023f1db030d7), [filesystem query fix](https://github.com/SungJaeYu/qnx-shadow-deploy/commit/1bc3cbdb417411180b47fad3c16fef9ad23875b6).
 
-The [scalar intake timing investigation](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/39) compares the current pacing behavior with an application-only eager intake experiment on macOS. At 20/10, the current path stopped on stale sample 3 in three instrumented runs. The record was already queued, and 7.824–14.918 ms elapsed before broker wake. An eager wait with the timeout anchored to the nominal receive window delivered 100/100 in three runs. It admitted acquisition and independent publication gaps below the earliest nominal admission interval of the current path. Both variants completed 100/100 at 80/60 locally. The campaign retains the guarded scheduling default and prior application intake behavior. Hosted CI's delay source remains unresolved. The independent hosted contract test uses an explicitly wider functional test budget, while campaign runs measure the specified 50/30 and 20/10 workloads.
+The [scalar intake timing investigation](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/39) compares the current pacing behavior with an application-only eager intake experiment on macOS. At 20/10, the current path stopped on stale sample 3 in three instrumented runs. The record was already queued, and 7.824–14.918 ms elapsed before broker wake. An eager wait with the timeout anchored to the nominal receive window delivered 100/100 in three runs. It admitted acquisition and independent publication gaps below the earliest nominal admission interval of the current path. Both variants completed 100/100 at 80/60 locally. The campaign retains the guarded scheduling default and prior application intake behavior. A later readiness-hint experiment preserved the not-before release boundary. Three of four hosted mitigation runs fully passed. The fourth stopped on missing input. Both final local reruns delivered 151/151. These results belong to the diagnostic comparison. [Hosted mitigation results](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/39#issuecomment-7257446068). The independent hosted contract test uses an explicitly wider functional test budget, while campaign runs measure the specified 50/30 and 20/10 workloads.
 
 Physical cable handling, VL53L0X sensor input, and power-loss recovery are separate gates. A broker restart on a RAM-backed filesystem establishes pinned state restoration across process lifetimes. Existing SEND/REPLY kernel-boundary evidence remains in the [native cancellation report](qnx-native-cancel-2026-11-26.md).
