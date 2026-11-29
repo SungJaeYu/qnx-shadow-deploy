@@ -85,12 +85,16 @@ struct Pipe {
             throw;
         }
     }
+    Pipe(const Pipe&) = delete;
+    Pipe& operator=(const Pipe&) = delete;
     ~Pipe() { for (int f : fd) if (f >= 0) close(f); }
     int release(int index) { int f = fd[index]; fd[index] = -1; return f; }
 };
 struct SpawnActions {
     posix_spawn_file_actions_t value{};
     SpawnActions() { if (posix_spawn_file_actions_init(&value)) throw std::runtime_error("spawn actions init failed"); }
+    SpawnActions(const SpawnActions&) = delete;
+    SpawnActions& operator=(const SpawnActions&) = delete;
     ~SpawnActions() { posix_spawn_file_actions_destroy(&value); }
     void dup(int from, int to) {
         if (posix_spawn_file_actions_adddup2(&value, from, to)) throw std::runtime_error("spawn dup action failed");
