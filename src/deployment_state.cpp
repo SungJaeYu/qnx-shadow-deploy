@@ -181,19 +181,16 @@ DeploymentState::DeploymentState(std::string directory, bool initialize) : direc
     metadata_sync_fd_ = root.fd;
     int parent_sync_fd = ancestor.fd;
 #ifdef __QNXNTO__
+    // QNX directory-only descriptors do not support filesystem queries.
+    // The held lock is a writable regular file opened inside this directory.
+    if (lock_info.st_dev != directory_info.st_dev) fail("state_lock_filesystem_mismatch");
     struct statvfs filesystem{};
-    if (fstatvfs(root.fd, &filesystem) != 0) fail("state_filesystem_identification_failed");
+    if (fstatvfs(lock.fd, &filesystem) != 0) fail("state_filesystem_identification_failed");
     if (std::string_view(filesystem.f_basetype) == "qnx6") {
-        const auto same_volume = [&](int fd, const struct stat& info) {
-            struct statvfs other{};
-            return info.st_dev == directory_info.st_dev && fstatvfs(fd, &other) == 0 &&
-                other.f_fsid == filesystem.f_fsid && std::string_view(other.f_basetype) == "qnx6";
-        };
-        if (!same_volume(lock.fd, lock_info)) fail("state_lock_filesystem_mismatch");
-        require_qnx6_snapshot_options(root.fd);
+        require_qnx6_snapshot_options(lock.fd);
         if (initialize) {
             struct stat parent_info{};
-            if (fstat(ancestor.fd, &parent_info) || !same_volume(ancestor.fd, parent_info))
+            if (fstat(ancestor.fd, &parent_info) || parent_info.st_dev != lock_info.st_dev)
                 fail("state_parent_filesystem_mismatch");
             parent_sync_fd = lock.fd;
         }
