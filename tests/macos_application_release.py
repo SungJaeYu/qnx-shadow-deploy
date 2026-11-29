@@ -6,7 +6,6 @@ import select
 import subprocess
 import sys
 import tempfile
-import time
 
 source = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(source / "tools"))
@@ -34,19 +33,22 @@ def exercise(directory, case):
             meta = broker.stdout.readline()
             assert meta, (case, broker.poll(), broker.stderr.read().strip())
             assert json.loads(meta)["type"] == "meta", case
-            stamp = monotonic_ns()
-            os.write(write_fd, f"scalar enclosure-temp-v1 1 {stamp} 22.0\n".encode())
+            acquired = monotonic_ns()
+            # Backdate the first synthetic frame by half a period so neither writer
+            # sleep nor clock rounding is needed to place frame two before release.
+            # Both frames start with about 110 ms of IPC age headroom at their reads.
+            stamp = acquired - PERIOD_NS // 2 if case == "early" else acquired
             release = stamp + PERIOD_NS
+            first = f"scalar enclosure-temp-v1 1 {stamp} 22.0\n".encode()
             if case == "early":
-                # Place the partial record comfortably before the release and within the IPC age budget.
-                time.sleep(max(0, release - 175_000_000 - monotonic_ns()) / 1e9)
-                acquired = monotonic_ns()
                 frame = f"scalar enclosure-temp-v1 2 {acquired} 22.01\n".encode()
-                os.write(write_fd, frame[:7])
-                time.sleep(.010)
+                os.write(write_fd, first + frame[:7])
                 os.write(write_fd, frame[7:])
-                assert monotonic_ns() < release, "producer did not queue the test record before release"
-            elif case == "hangup":
+                queued = monotonic_ns()
+                assert queued < release, ("producer did not queue frame two before release", queued - release)
+            else:
+                os.write(write_fd, first)
+            if case == "hangup":
                 os.close(write_fd)
                 write_fd = None
             stdout, stderr = broker.communicate(timeout=4)
