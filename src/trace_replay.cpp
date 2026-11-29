@@ -98,8 +98,10 @@ int replay_trace(const char* profile, const char* path, const char* ready_path) 
             throw error("source interval out of range");
         if (!ready_path) continue;
         const auto acquired = origin + offset;
-        const auto now = monotonic_ns();
-        if (now < acquired) std::this_thread::sleep_for(std::chrono::nanoseconds(acquired - now));
+        wait_monotonic_until(acquired);
+        const auto age_ns = monotonic_ns() - acquired;
+        if (age_ns >= config.contract.deadline_ns * 3 / 4)
+            std::cerr << "replay wake after IPC cutoff: sequence=" << count << " age_ns=" << age_ns << '\n';
         if (app.scalar()) {
             char record[192];
             const int length = std::snprintf(record, sizeof(record), "scalar %s %u %llu %.17g\n",

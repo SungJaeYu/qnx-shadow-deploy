@@ -52,7 +52,7 @@ recorder=$!; children="$children $recorder"
 service=$!; children="$children $service"
 if wait "$service"; then :; else
     status=$?
-    cat "$result/broker.log" >&2
+    cat "$result/producer.log" "$result/broker.log" >&2
     echo "Broker failed ($status). Capture: $result" >&2
     exit "$status"
 fi

@@ -1,5 +1,12 @@
 #include "shadow/io.hpp"
+#include <algorithm>
 #include <cerrno>
+#include <chrono>
+#include <thread>
+#ifdef __APPLE__
+#include <mach/kern_return.h>
+#include <mach/mach_time.h>
+#endif
 #include <climits>
 #include <fcntl.h>
 #include <poll.h>
@@ -12,6 +19,28 @@ std::uint64_t monotonic_ns() {
     timespec ts{};
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) throw std::runtime_error("clock_gettime failed");
     return static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<std::uint64_t>(ts.tv_nsec);
+}
+// Clock origins differ on Darwin. Convert only the remaining interval between clocks.
+void wait_monotonic_until(std::uint64_t deadline_ns) {
+#ifdef __APPLE__
+    static const auto scale = [] {
+        mach_timebase_info_data_t info{};
+        if (mach_timebase_info(&info) != KERN_SUCCESS || !info.numer || !info.denom)
+            throw std::runtime_error("mach_timebase_info failed");
+        return info;
+    }();
+#endif
+    for (auto now = monotonic_ns(); now < deadline_ns; now = monotonic_ns()) {
+        const auto remaining = deadline_ns - now;
+#ifdef __APPLE__
+        const auto interval = std::min<std::uint64_t>(remaining, 1'000'000'000);
+        const auto ticks = std::max<std::uint64_t>(1, interval * scale.denom / scale.numer);
+        const auto status = mach_wait_until(mach_absolute_time() + ticks);
+        if (status != KERN_SUCCESS && status != KERN_ABORTED) throw std::runtime_error("mach_wait_until failed");
+#else
+        std::this_thread::sleep_for(std::chrono::nanoseconds(remaining));
+#endif
+    }
 }
 void nonblocking(int fd) {
     const int flags = fcntl(fd, F_GETFL);
