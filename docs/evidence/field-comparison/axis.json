@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "verdict": "rejected",
+  "broker_verdict": "rejected",
+  "contract": "ego-motion-v1",
+  "decision_deadline_ms": 65,
+  "eligible_sequences": [
+    12
+  ],
+  "candidate_samples_observed": 14,
+  "skipped_nominal_slots": 2,
+  "delivery_status": "pass",
+  "requested_outputs": 60,
+  "incumbent_receipts": 60,
+  "late_receipts": 0,
+  "missing_outputs": 0,
+  "first_failure": {
+    "sequence": 20,
+    "generation": 1,
+    "event": "candidate_rejected",
+    "reason": "application_output_rejected",
+    "acquired_ns": 5413741871924,
+    "input": "4b1e9fa09d31f73f8e0543fc24c9d53f0300000000",
+    "baseline": {
+      "payload_hex": "dc9fadcb689ff73fea34ad87f81dd63f0300000000",
+      "latency_ms": 0.35634
+    },
+    "candidate": {
+      "payload_hex": "4b1e9fa09d31f73f8e0543fc24c9d5bf0300000000",
+      "latency_ms": 0.34041
+    },
+    "staged_artifact": {
+      "generation": 1,
+      "label": "motion-candidate",
+      "object": "generation-1"
+    },
+    "source": "baseline",
+    "recording_source_ns": 1369730869199415870,
+    "input_fields": {
+      "forward_speed": 1.4496132158546,
+      "up_angular_rate": 0.34040188441221
+    },
+    "baseline_fields": {
+      "forward_speed": 1.4764183002644051,
+      "up_angular_rate": 0.34557927369753705
+    },
+    "candidate_fields": {
+      "forward_speed": 1.4496132158546,
+      "up_angular_rate": -0.34040188441221
+    },
+    "violations": [
+      {
+        "field": "up_angular_rate",
+        "reference": "input",
+        "measured": 0.34040188441221,
+        "candidate": -0.34040188441221,
+        "absolute_residual": 0.68080376882442,
+        "limit": 0.35,
+        "unit": "rad/s"
+      }
+    ]
+  },
+  "type": "comparison_report",
+  "lines": [
+    "ego-motion-v1: rejected",
+    "Incumbent receipts 60/60, 0 late, 0 missing (deadline 65 ms).",
+    "Candidate observations 14. Eligible at [12]. Skipped nominal slots 2.",
+    "First failure at sequence 20, generation 1: application_output_rejected.",
+    "up_angular_rate: input 0.3404, candidate -0.3404, absolute difference 0.6808, limit 0.35 rad/s."
+  ]
+}

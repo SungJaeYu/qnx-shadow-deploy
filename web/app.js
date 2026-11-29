@@ -46,6 +46,7 @@ function labelOutputs(scope = "") {
   $("missing-label").textContent = `Missing outputs${scope}`;
 }
 function reset() {
+  $("comparison-result").hidden = true;
   records = []; samples = []; count = 0; missing = 0; deliveryFailureShown = false;
   showContinuity(); labelOutputs();
   $("events").replaceChildren(); $("error").hidden = true; $("empty").hidden = false;
@@ -295,7 +296,18 @@ $("recording").addEventListener("change", async event => {
   reset(); $("board-status").hidden = true;
   try {
     if (file.size > 10 * 1024 * 1024) throw new Error("Recordings must be smaller than 10 MB.");
-    const rows = (await file.text()).trim().split("\n").map(line => JSON.parse(line));
+    const contents = (await file.text()).trim();
+    let report;
+    try { report = JSON.parse(contents); } catch { /* JSONL recordings contain multiple objects. */ }
+    if (report?.type === "comparison_report") {
+      if (report.schema !== 1 || !Array.isArray(report.lines) || !report.lines.every(line => typeof line === "string"))
+        throw new Error("Unsupported comparison report");
+      $("comparison-result").textContent = report.lines.join("\n");
+      $("comparison-result").hidden = false;
+      $("connection").textContent = "Comparison report loaded";
+      return;
+    }
+    const rows = contents.split("\n").map(line => JSON.parse(line));
     if (rows[0]?.type !== "meta" || rows[rows.length - 1]?.type !== "summary") throw new Error("Recording requires metadata and a final summary.");
     for (const row of rows) accept(row, true);
     $("connection").textContent = "Recorded run loaded"; $("download").disabled = false;

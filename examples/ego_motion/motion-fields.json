@@ -1,0 +1,9 @@
+{
+  "contract": "ego-motion-v1",
+  "payload_bytes": 21,
+  "presence_byte": 16,
+  "float64_le": [
+    {"field": "forward_speed", "unit": "m/s", "offset": 0, "mask": 1, "max_input_residual": 2.0},
+    {"field": "up_angular_rate", "unit": "rad/s", "offset": 8, "mask": 2, "max_input_residual": 0.35}
+  ]
+}

@@ -78,7 +78,7 @@ class OutputDelivery(unittest.TestCase):
         return subprocess.run(command + ["--output-fd", str(fd), *extra], pass_fds=(fd,),
                               stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.PIPE, timeout=5)
 
-    def check_write_phases(self, stderr, outcomes):
+    def check_write_phases(self, stderr, outcomes, telemetry=True):
         phases = [json.loads(line) for line in stderr.splitlines() if line.startswith(b'{"type":"phase_timing"')]
         self.assertEqual([row["sequence"] for row in phases], list(range(1, len(outcomes) + 1)))
         self.assertEqual([row["authority_write_outcome"] for row in phases], outcomes)
@@ -90,7 +90,11 @@ class OutputDelivery(unittest.TestCase):
             else:
                 self.assertLessEqual(row["selected_ns"], start)
                 self.assertLessEqual(start, end)
-                self.assertLessEqual(end, row["flush_start_ns"])
+                if telemetry:
+                    self.assertLessEqual(end, row["flush_start_ns"])
+                else:
+                    self.assertIsNone(row["flush_start_ns"])
+                    self.assertIsNone(row["flush_end_ns"])
         return phases
 
     def test_delivers_exactly_the_selected_sources_through_rollback(self):
@@ -348,7 +352,7 @@ class OutputDelivery(unittest.TestCase):
             self.assertEqual(delivered.returncode, 0, delivered.stderr)
             self.assertEqual(len(records(source.read())), 8)
             self.assertEqual(log.tell(), 0)
-            self.check_write_phases(delivered.stderr, ["accepted"] * 8)
+            self.check_write_phases(delivered.stderr, ["accepted"] * 8, telemetry=False)
 
     def test_authority_writer_is_closed_before_worker_execution(self):
         with tempfile.TemporaryDirectory() as directory, pipe() as (source, sink):

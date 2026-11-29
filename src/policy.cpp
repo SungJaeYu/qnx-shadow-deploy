@@ -110,7 +110,7 @@ Decision Supervisor::stop_output(const std::string& reason) {
 }
 bool Supervisor::begin_staging() {
     if (phase_ != Phase::idle && phase_ != Phase::rejected && phase_ != Phase::rolled_back) return false;
-    phase_ = Phase::warming; qualified_ = 0; probation_ = 0;
+    phase_ = Phase::warming; qualified_ = 0; probation_ = 0; eligible_ = false;
     last_candidate_.reset();
     candidate_residual_ = {};
     cancel_requested_ = false;
@@ -193,6 +193,29 @@ std::string check_observation(const ServiceSample& s, const Observation& o,
         return "position_step_exceeded";
     return "ok";
 }
+void Supervisor::advance_shadow(const ServiceSample& sample, const ServiceEstimate& baseline,
+                                const ServiceEstimate& candidate, const std::optional<ServiceEstimate>& previous,
+                                std::uint64_t interval_ns, Decision& decision) {
+    if (qualified_ < contract_.qualification_samples) {
+        ++qualified_;
+        return;
+    }
+    if (previous && !allows_switch(sample, *previous, candidate, contract_)) {
+        phase_ = Phase::rejected;
+        decision.event = "candidate_rejected"; decision.reason = "switch_discontinuity";
+    } else if (!has_rollback_margin(sample, baseline, candidate, interval_ns, contract_)) {
+        phase_ = Phase::rejected;
+        decision.event = "candidate_rejected"; decision.reason = "rollback_margin_exceeded";
+    } else if (contract_.observe_only) {
+        if (!eligible_) {
+            eligible_ = true;
+            decision.event = "candidate_eligible"; decision.reason = "qualification_passed";
+        }
+    } else {
+        phase_ = Phase::probation;
+        decision.event = "candidate_promoted"; decision.reason = "qualification_passed";
+    }
+}
 Decision Supervisor::step(const ServiceSample& s, const Observation& b, const Observation& c, bool candidate_pending,
                           DurableCommit commit, const char* persistence_reason) {
     Decision d;
@@ -210,7 +233,10 @@ Decision Supervisor::step(const ServiceSample& s, const Observation& b, const Ob
     }
     const auto sample_interval_ns = last_acquired_ns_ ?
         std::max(contract_.period_ns, s.acquired_ns - last_acquired_ns_) : contract_.period_ns;
-    if (candidate_pending) last_sample_interval_ns_ = sample_interval_ns;
+    if (candidate_pending) {
+        last_sample_interval_ns_ = sample_interval_ns;
+        if (contract_.observe_only) pending_previous_output_ = last_output_;
+    }
     last_sequence_ = s.sequence;
     last_acquired_ns_ = s.acquired_ns;
     d.baseline_check = needs_baseline() ? check_observation(s, b, last_baseline_, contract_, s.acquired_ns, &baseline_residual_.application_monitor()) : "not_running";
@@ -237,17 +263,8 @@ Decision Supervisor::step(const ServiceSample& s, const Observation& b, const Ob
             // Keep earlier qualification credit. A fresh candidate is required to advance or promote.
         } else if (!candidate_ok) {
             phase_ = Phase::rejected; d.event = "candidate_rejected"; d.reason = d.candidate_check;
-        } else if (qualified_ >= contract_.qualification_samples) {
-            // Qualified on the previous sample. Switch only at this sample boundary.
-            if (last_output_ && !allows_switch(s, *last_output_, c.estimate, contract_)) {
-                phase_ = Phase::rejected; d.event = "candidate_rejected"; d.reason = "switch_discontinuity";
-            } else if (!has_rollback_margin(s, b.estimate, c.estimate, sample_interval_ns, contract_)) {
-                phase_ = Phase::rejected; d.event = "candidate_rejected"; d.reason = "rollback_margin_exceeded";
-            } else {
-                phase_ = Phase::probation; d.event = "candidate_promoted"; d.reason = "qualification_passed";
-            }
         } else {
-            ++qualified_;
+            advance_shadow(s, b.estimate, c.estimate, last_output_, sample_interval_ns, d);
         }
     }
     const bool finalizing = phase_ == Phase::finalizing;
@@ -310,7 +327,10 @@ bool Supervisor::finish_pending_candidate(const ServiceSample& s, const Observat
         d.candidate_check = "measurement_residual_exceeded";
     if (d.candidate_check == "ok") {
         last_candidate_ = c.estimate;
-        if (!contract_.application.id.empty() && qualified_ < contract_.qualification_samples)
+        if (contract_.observe_only && d.output) {
+            advance_shadow(s, *d.output, c.estimate, pending_previous_output_, last_sample_interval_ns_, d);
+            d.phase = phase_;
+        } else if (!contract_.application.id.empty() && qualified_ < contract_.qualification_samples)
             ++qualified_;
     } else {
         phase_ = Phase::rejected;

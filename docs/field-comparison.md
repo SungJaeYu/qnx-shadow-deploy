@@ -1,0 +1,67 @@
+# Compare a vehicle or robot module on a recording
+
+This trial compares two stateful C++ estimators that feed a localization or diagnostic consumer. Each sees the same forward-speed and angular-rate measurements. The incumbent uses a 50 ms filter time constant and the candidate uses 200 ms. Both use acquisition intervals and reset a channel when it becomes available again. A separate receiver timestamps each incumbent output. [Measured host results](evidence/field-comparison.md)
+
+## Run on the host
+
+From the checkout, build and install the application, then use a recording from your stack or either public import below. The installed kit can be moved.
+
+```sh
+cmake -S examples/ego_motion -B build-motion -DBUILD_TESTING=OFF
+cmake --build build-motion --parallel 2
+cmake --install build-motion --prefix "$PWD/motion-kit"
+
+# team.csv has header source_ns,forward_mps,up_rate_radps
+python3 motion-kit/host/encode_trace.py csv team.csv > motion.csv
+sh motion-kit/bin/compare.sh motion.csv capture
+python3 motion-kit/host/comparison_report.py capture --fields motion-kit/host/motion-fields.json
+```
+
+The capture directory must be new. Exit 0 from the runner means recording completed. The report exits 0 for eligible, 1 for rejected, and 2 for insufficient or incomplete evidence. Add `--json > comparison.json` to the report command and open the file in the Workbench under **Run evidence** for the same verdict. An incomplete receipt file prevents a passing report. The target needs the native binaries, a writable directory, POSIX shell utilities, and FIFO support. Python runs on the analysis host.
+
+## Import measured data
+
+Use the original archives from the dataset owners. These commands select the same segments as the measured run.
+
+```sh
+python3 motion-kit/host/encode_trace.py kitti data_poses_oxts.zip \
+  --drive 2013_05_28_drive_0000_sync --start 1000 --count 60 > car.csv
+
+tar -xzf 2012-01-08_sen.tar.gz 2012-01-08/wheels.csv 2012-01-08/ms25.csv
+python3 motion-kit/host/encode_trace.py nclt 2012-01-08/wheels.csv \
+  --imu 2012-01-08/ms25.csv --start 15000 --count 60 > robot.csv
+
+sh motion-kit/bin/compare.sh car.csv car-capture
+sh motion-kit/bin/compare.sh robot.csv robot-capture
+```
+
+| Source | Forward speed in m/s | Angular rate in rad/s | Alignment |
+| --- | --- | --- | --- |
+| KITTI-360 OXTS | `vf`, forward parallel to the earth surface | `wu`, about the upward axis | Named fields in the same OXTS record, using its nanosecond timestamp |
+| NCLT Segway | Mean of signed left and right wheel speeds | Negative of Microstrain column 10, converting body z-down to positive about body up | On retained wheel ticks, take the latest IMU time at or before the tick. Clear the gyro presence bit above 30 ms age. |
+| Synchronous team CSV | Signed forward speed | Positive about the defined up axis | Supply strictly increasing integer nanoseconds. Leave a missing channel blank. |
+
+NCLT emits the first real wheel sample at least 100 ms after the previous retained one by default. Adjust `--min-interval-ms` for another profile. Wheel odometry can slip and the body-up axis can tilt with the platform. Compare estimates in the frame defined for each integration. The presence bits mean a measurement was supplied. They carry no estimate of accuracy. Source archives, session IDs and hashes are in the [evidence record](evidence/field-comparison.md). [KITTI-360](https://www.cvlibs.net/datasets/kitti-360/download.php) · [NCLT sensor archives](https://robots.engin.umich.edu/nclt/) · [NCLT sensor frames and fields, tables 4 and 8](https://robots.engin.umich.edu/nclt/nclt.pdf)
+
+## Connect your application
+
+Copy `examples/ego_motion` into your project and configure with `-DSHADOWDEPLOY_SOURCE=/absolute/path/to/qnx-shadow-deploy`. Replace `update()` in the worker or pass separate `-DMOTION_INCUMBENT_SOURCE=...` and `-DMOTION_CANDIDATE_SOURCE=...` files. The worker wrapper handles IPC. The application-owned adapter validates samples, outputs and handoff continuity. For a different schema update the contract ID, sizes, manifest arguments and host field dictionary together.
+
+The `ego-motion-v1` input and output are each 21 bytes. Offsets 0 and 8 contain little-endian binary64 speed and angular rate. Byte 16 contains the presence bits, 1 for speed and 2 for rate. Offset 17 holds a little-endian uint32 angular-rate age in microseconds. A missing channel is encoded as zero with its bit cleared. The adapter rejects a completely empty measurement, values outside the configured physical range, and changes to the declared availability. Its trial output residual limits are 2 m/s and 0.35 rad/s relative to the same input. Set application-specific values in `adapter.cpp` and keep the host report dictionary in agreement.
+
+For live trials, subscribe to a read-only copy of an already decoded input, convert to local monotonic acquisition time with a defined clock mapping, and send this packet using `shadow_application_write` to `--application-fd`. Wire `--output-fd` to the independent diagnostic receiver. The vehicle or robot's existing operational output wiring stays under its own service. The bench supplies a monitor and sink, with the stack-specific CAN decoding and ROS subscription owned by the application. One single-channel service can use [the scalar application profile](application-contracts.md) and a CSV header such as `source_ns,enclosure_temperature[degC]` with `deployment=observe`. Run `examples/run_comparison.sh BROKER RECEIVER PROFILE INCUMBENT CANDIDATE_MANIFEST CSV NEW_DIRECTORY` for either contract.
+
+The runner validates the full CSV and records the original clock in `source-timestamps.ns`. Sequence 1 starts after broker and receiver readiness. Replay schedules subsequent inputs at their original relative intervals on the target monotonic clock. Late producer wakeups consume the deadline budget. A gap beyond the broker input wait ends the comparison with an input error. The report lists skipped nominal slots separately from missing receiver records. The 100 ms period and 65 ms deadline in this motion profile apply to this specific trial. A successful replay records eligibility for the observed window. A later deployment starts a new qualification run.
+
+## Build a target kit
+
+After sourcing the QNX SDP environment, run the following from the repository root. Use `qnx8-aarch64.cmake` for an AArch64 target. The [setup guide](qnx-setup.md) lists target runtime requirements.
+
+```sh
+cmake -S examples/ego_motion -B build-motion-qnx -DBUILD_TESTING=OFF \
+  -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/qnx8-x86_64.cmake"
+cmake --build build-motion-qnx --parallel 2
+cmake --install build-motion-qnx --prefix "$PWD/motion-kit-qnx"
+```
+
+Copy that kit and the prepared CSV to a target with the matching OS, architecture and runtime libraries. Run `sh motion-kit-qnx/bin/compare.sh car.csv car-capture`. Copy the whole capture back to the host for the report. The current field evidence covers the Linux host. The QNX guest and Pi repeat runs are tracked in [#56](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/56) and [#57](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/57).

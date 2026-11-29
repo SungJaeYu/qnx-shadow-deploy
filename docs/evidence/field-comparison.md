@@ -1,0 +1,42 @@
+# Recorded motion comparisons on a Linux host
+
+The same application-owned broker profile ran the two stateful filters on measured car and robot data. The broker used POSIX pipes, a 100 ms nominal period, a 65 ms decision deadline, a five-sample replay and five qualifying live samples. A separate native process read and timestamped the incumbent outputs. The report verifier matched sequence, payload, artifact and deadline to the broker capture.
+
+| Input and candidate | Candidate observations | Candidate outcome | On-time incumbent receipts | Skipped nominal slots |
+| --- | ---: | --- | ---: | ---: |
+| KITTI-360, 200 ms filter | 54/60 | Eligible at 12 | 60/60 | 2 |
+| NCLT wheels and IMU, 200 ms filter | 54/60 | Eligible at 12 | 60/60 | 11 |
+| Same KITTI-360 input, deliberate reversed-axis worker | 14/60 | Eligible at 12, rejected at 20 | 60/60 | 2 |
+
+The rejected candidate returned −0.3404 rad/s when the input was +0.3404 rad/s. Its absolute residual was 0.6808 rad/s against the application's 0.35 rad/s limit. The incumbent returned +0.3456 rad/s on that sample. Each run reported zero missed or late receiver records. The source intervals vary, so a skipped nominal grid slot can coexist with a receipt for every recorded observation. These numbers describe agreement and host delivery within the chosen segments. Independent trajectory accuracy and QNX timing require their own measurements.
+
+Download a report and load it under **Run evidence** in the Workbench. [Car](field-comparison/drive.json) · [Robot](field-comparison/robot.json) · [Reversed axis](field-comparison/axis.json)
+
+## Data provenance
+
+- **Car.** KITTI-360 OXTS, drive `2013_05_28_drive_0000_sync`, source frames 1000–1059. Source timestamps expressed on the importer's archive clock run from `1369730867219522844` to `1369730873379390571` ns. The importer takes `vf` and `wu` by name from the archive's field dictionary. [KITTI-360 download](https://www.cvlibs.net/datasets/kitti-360/download.php) · [OXTS archive used](https://s3.eu-central-1.amazonaws.com/avg-projects/KITTI-360/89a6bae3c8a6f789e12de4807fc1e8fdcf182cf4/data_poses_oxts.zip)
+- **Robot.** University of Michigan NCLT, Segway session `2012-01-08`, starting at zero-based wheel row 15000. Sixty retained observations span `1326031435083186000` through `1326031442107070000` ns. All 60 had a preceding or simultaneous IMU rate within the 30 ms limit. The oldest selected gyro was 28.274 ms old. [NCLT collection](https://robots.engin.umich.edu/nclt/) · [Sensor archive used](https://s3.us-east-2.amazonaws.com/nclt.perl.engin.umich.edu/sensor_data/2012-01-08_sen.tar.gz)
+
+| Artifact | SHA-256 |
+| --- | --- |
+| KITTI-360 OXTS source zip | `f54689c336056d5236db71349f0d8c01b72e8627052d337de4f678d08f5a1c34` |
+| Encoded car CSV | `25d2bd077aee30e73551b35125e1be955045312bb28e3e227f011f449ee7b48e` |
+| NCLT sensor source tar.gz | `13a0d43bd41402a38bbedf7d59e4ebf37bb304f535fdae3e69828dac0f12414c` |
+| Encoded robot CSV | `a7d6cbfeb9da235de26a8164fce5778a713da405718db3fcc2bd8c720cf9df0a` |
+
+## Reproduce the rejection
+
+Generate `car.csv` using the [trial guide](../field-comparison.md). The regression worker deliberately reverses the angular axis beginning at sequence 20. It builds as a replacement application candidate.
+
+```sh
+cmake -S examples/ego_motion -B build-axis -DBUILD_TESTING=OFF \
+  -DMOTION_CANDIDATE_SOURCE="$PWD/tests/motion_reversed_axis.cpp"
+cmake --build build-axis --parallel 2
+cmake --install build-axis --prefix "$PWD/axis-kit"
+sh axis-kit/bin/compare.sh car.csv axis-capture
+python3 axis-kit/host/comparison_report.py axis-capture --fields axis-kit/host/motion-fields.json
+```
+
+The final command returns 1 for a verified candidate rejection. Source frame 1019 is replay sequence 20. The initial replay and scheduling can affect the first eligibility sequence on a different machine.
+
+The hosted macOS 15 runner stopped a separate functional fixture on stale input. With the original recorded timestamps, the producer measured a 151.368 ms late wake on one scalar input, above the configured 45 ms IPC freshness cutoff. The motion profile also saw a stale acquisition. The macOS functional fixtures use a 500 ms source interval and 475 ms deadline to exercise worker semantics on that runner. A separate regression uses the original 100/65 ms motion timing, feeds an explicitly stale acquisition and requires zero authoritative outputs. The shipped profile and the two measured Linux input streams retain their original timing. [Hosted failure log](https://github.com/SungJaeYu/qnx-shadow-deploy/actions/runs/46319333496/job/141523545881)

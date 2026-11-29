@@ -118,7 +118,8 @@ ServiceConfig read_service_config(const std::string& path) {
                 if (value == "single") config.deployment = DeploymentMode::single;
                 else if (value == "continuous") config.deployment = DeploymentMode::continuous;
                 else if (value == "durable") config.deployment = DeploymentMode::durable;
-                else throw std::invalid_argument("expected single, continuous, or durable");
+                else if (value == "observe") config.deployment = DeploymentMode::observe;
+                else throw std::invalid_argument("expected single, continuous, durable, or observe");
             } else if (key == "state_directory") {
                 if (value.empty() || value.front() != '/' || value.back() == '/' || value.find('\0') != std::string::npos)
                     throw std::invalid_argument("expected an absolute directory path");
@@ -171,6 +172,7 @@ ServiceConfig read_service_config(const std::string& path) {
     }
     if ((config.deployment == DeploymentMode::durable) != !config.state_directory.empty())
         throw std::invalid_argument("state_directory is required only for durable deployment");
+    contract.observe_only = config.deployment == DeploymentMode::observe;
     return config;
 }
 } // namespace shadow
