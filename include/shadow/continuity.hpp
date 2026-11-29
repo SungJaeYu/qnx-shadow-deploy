@@ -56,9 +56,9 @@ public:
         ++selected;
     }
 
-    unsigned acquired = 0;
-    unsigned selected = 0;
-    unsigned decision_deadline_misses = 0;
+    std::uint64_t acquired = 0;
+    std::uint64_t selected = 0;
+    std::uint64_t decision_deadline_misses = 0;
     std::uint64_t initial_unoccupied_slots = 0;
     std::uint64_t skipped_slots = 0;
     std::optional<std::uint64_t> last_nominal_slot;

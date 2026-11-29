@@ -47,6 +47,19 @@ int main() {
                 CHECK(d.event == "candidate_eligible" && g.comparison_eligible() && d.source == Source::baseline);
             }
         }},
+        {"resident continuity counts beyond the finite CLI and 32-bit boundaries", [] {
+            for (std::uint64_t boundary : {1'000'000ULL, 4'294'967'295ULL}) {
+                ServiceContinuity continuity(0, 1000);
+                continuity.acquired = continuity.selected = boundary;
+                continuity.decision_deadline_misses = boundary;
+                const auto acquired = boundary * 1000;
+                const auto timing = continuity.acquire(acquired, acquired);
+                continuity.decide(acquired + 10, true, true);
+                CHECK(timing.nominal_slot == boundary && timing.nominal_grid_lateness_ns == 0);
+                CHECK(continuity.acquired == boundary + 1 && continuity.selected == boundary + 1);
+                CHECK(continuity.decision_deadline_misses == boundary + 1);
+            }
+        }},
         {"pending candidate neither qualifies nor promotes", [] {
             Supervisor g(quick());
             CHECK(tick(g, 1).phase == Phase::shadowing);

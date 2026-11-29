@@ -284,3 +284,23 @@ a successful retry, and a refusal after commit. The script prints the four
 results, checks their exit codes and preserves the broker trace in its
 printed temporary directory. It uses a 200 ms sample period and a 150 ms
 decision budget for functional demonstration.
+
+## Run until operator shutdown
+
+Use a bounded run for a repeatable test. A resident broker accepts the same rolling updates and runs until a signal or terminal service condition.
+
+```sh
+printf 'deployment=continuous\n' > rolling.conf
+# Bounded verification with the built-in input stream
+./build/shadow-demo --config rolling.conf --worker ./build/shadow-worker \
+  --control-socket /tmp/shadow-control --samples 200
+
+# Resident application service. Its supervisor supplies the acquisition and output pipes.
+./build/shadow-application --config app-continuous.conf --worker ./motion-incumbent \
+  --control-socket /tmp/shadow-control --application-fd 3 --output-fd 4 \
+  --until-stopped --no-telemetry 3<sensor-input.fifo 4>diagnostic-output.fifo
+```
+
+The second command requires a native application broker, a matching `deployment=continuous` profile, and running producer and consumer processes. Send SIGINT or SIGTERM to end the run. The broker releases the endpoint, joins its workers and exits with the existing signal status 130. Input timeout and terminal output failure still stop the service. An offline sensor trace has a finite length and uses the bounded option. Omitting both options retains the 180-sample default.
+
+With telemetry enabled, resident metadata and summary contain `run_until_stopped: true` and `requested_inputs: null`. The summary has `unprocessed_inputs: null` and actual 64-bit counts for acquired, selected and delivered outputs. The receiver verifier assesses the captured acquisitions when a final summary is present. A truncated resident run cannot establish full delivery.

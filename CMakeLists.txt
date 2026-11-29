@@ -131,6 +131,9 @@ if(BUILD_TESTING)
     add_test(NAME field-comparison COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/field_comparison.py ${CMAKE_COMMAND} $<TARGET_FILE_DIR:shadow-demo>)
     set_tests_properties(field-comparison PROPERTIES TIMEOUT 240)
+    add_test(NAME resident-service COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/resident_service.py $<TARGET_FILE_DIR:shadow-demo>)
+    set_tests_properties(resident-service PROPERTIES TIMEOUT 20)
     add_test(NAME field-config COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/field_config.py $<TARGET_FILE_DIR:shadow-demo>)
     set_tests_properties(field-config PROPERTIES TIMEOUT 15)

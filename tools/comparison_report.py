@@ -43,8 +43,10 @@ def compare(rows, receipts):
                                           and s["candidate"].get("position", 0) is not None for s in samples),
         "skipped_nominal_slots": summary.get("skipped_nominal_slots"),
         "delivery_status": delivery["status"], "requested_outputs": delivery["requested_outputs"],
+        "acquired_inputs": delivery["acquired_inputs"],
         "incumbent_receipts": delivery["received_outputs"], "late_receipts": delivery["late_receipts"],
-        "missing_outputs": delivery["requested_outputs_without_receipt"],
+        "missing_outputs": (delivery["acquired_inputs_without_receipt"] if rows[0].get("run_until_stopped")
+                            else delivery["requested_outputs_without_receipt"]),
         "first_failure": None,
     }
     if failures:
@@ -94,9 +96,10 @@ def decode_failure(report, schema):
 
 
 def describe(report):
+    total = report["requested_outputs"] if report["requested_outputs"] is not None else report["acquired_inputs"]
     lines = [
         f'{report["contract"]}: {report["verdict"]}',
-        f'Incumbent receipts {report["incumbent_receipts"]}/{report["requested_outputs"]}, '
+        f'Incumbent receipts {report["incumbent_receipts"]}/{total}, '
         f'{report["late_receipts"]} late, {report["missing_outputs"]} missing '
         f'(deadline {report["decision_deadline_ms"]} ms).',
         f'Candidate observations {report["candidate_samples_observed"]}. '

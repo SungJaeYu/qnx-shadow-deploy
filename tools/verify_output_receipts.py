@@ -103,13 +103,24 @@ def assess_receipts(rows, receipts, phase_rows=()):
     summary = summaries[0] if summaries else None
     requested, deadline, period = (meta.get(key) for key in ("requested_inputs", "deadline_ms", "period_ms"))
     run_id = meta.get("producer_run_id")
-    check(integer(requested, 1) and requested <= 1_000_000 and integer(deadline, 1)
+    resident = meta.get("run_until_stopped") is True
+    valid_request = ("requested_inputs" in meta and requested is None) if resident else (
+        integer(requested, 1) and requested <= 1_000_000)
+    check(valid_request and integer(deadline, 1)
           and integer(period, 2) and deadline < period <= 1000 and isinstance(run_id, str) and run_id,
           "invalid receiver qualification metadata")
     deadline_ns = deadline * 1_000_000
     proof_enabled = guarded_release_proof_enabled(meta)
     acquired = summary.get("acquired_inputs") if summary is not None else requested
-    check(integer(acquired, 0) and acquired <= requested, "invalid broker acquisition count")
+    if resident and summary is None:
+        # A truncated resident capture has no final acquisition count.
+        acquired = 2**64 - 1
+    upper = 2**64 - 1 if resident else requested
+    check(integer(acquired, 0) and acquired <= upper, "invalid broker acquisition count")
+    if resident and summary is not None:
+        check(summary.get("run_until_stopped") is True and "requested_inputs" in summary
+              and summary["requested_inputs"] is None and "unprocessed_inputs" in summary
+              and summary["unprocessed_inputs"] is None, "invalid resident summary")
     samples = sequence_map((row for row in rows if row.get("type") == "sample"), acquired, "broker sample")
     phases = sequence_map(phase_rows, acquired, "broker phase timing")
     missing_telemetry = acquired - len(samples)
@@ -271,11 +282,11 @@ def assess_receipts(rows, receipts, phase_rows=()):
         check(len(known_selected) <= selected <= len(known_selected) + missing_telemetry,
               "broker selection count conflicts with sample telemetry")
         for key, expected in (("samples", acquired), ("requested_inputs", requested),
-                              ("unprocessed_inputs", requested - acquired), ("outputs", selected),
+                              ("unprocessed_inputs", None if resident else requested - acquired), ("outputs", selected),
                               ("missing_outputs", acquired - selected),
                               ("missing_selected_outputs", acquired - selected)):
             if key in summary:
-                check(type(summary[key]) is int and summary[key] == expected, f"invalid broker {key}")
+                check(type(summary[key]) is type(expected) and summary[key] == expected, f"invalid broker {key}")
         reported_misses = None
         for key in ("publication_misses", "decision_deadline_misses"):
             if key in summary:
@@ -307,7 +318,8 @@ def assess_receipts(rows, receipts, phase_rows=()):
             check(max(records, default=0) <= last_written, "receipt sequence exceeds last broker authority write")
 
     missing = None if written is None else written - len(records)
-    workload_missing = requested - len(records)
+    observed_count = acquired if resident else requested
+    workload_missing = None if resident and summary is None else observed_count - len(records)
     receiver = ("fail" if late or missing else
                 "pass" if (missing == 0 and records) or workload_missing == 0 else "inconclusive")
     telemetry = "pass" if summary is not None and drops == 0 and missing_telemetry == 0 else "inconclusive"
@@ -317,11 +329,11 @@ def assess_receipts(rows, receipts, phase_rows=()):
         sample.get("phase") == "failed" for sample in samples.values()
     )
     failed_workload = summary is not None and (workload_missing or summary.get("phase") == "failed"
-                                               or summary.get("interrupted"))
+                                               or (summary.get("interrupted") and not resident))
     return {
         "status": ("fail" if receiver == "fail" or error is not None or observed_failure or failed_workload
                    else "pass" if split_output_complete and telemetry == absolute_timing == "pass"
-                   and identity_matches == requested
+                   and identity_matches == observed_count
                    else "inconclusive"),
         "receiver": receiver,
         "telemetry": telemetry,
@@ -330,8 +342,9 @@ def assess_receipts(rows, receipts, phase_rows=()):
         "selected_outputs": selected,
         "broker_authority_writes": written,
         "received_outputs": len(records),
-        "requested_outputs_without_receipt": workload_missing,
-        "unprocessed_inputs": None if summary is None else requested - acquired,
+        "requested_outputs_without_receipt": None if resident else workload_missing,
+        "acquired_inputs_without_receipt": None if summary is None else acquired - len(records),
+        "unprocessed_inputs": None if summary is None or resident else requested - acquired,
         "withheld_outputs": None if selected is None else acquired - selected,
         "undelivered_selected_outputs": None if written is None else selected - written,
         "output_delivery_error": error,
