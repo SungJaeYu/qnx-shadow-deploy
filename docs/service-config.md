@@ -27,9 +27,9 @@ live range adapter supply integer millimetres, so 25 mm is configured as
 the whole residual threshold. With `true`, the threshold also includes the
 existing lag allowance for a filter with a smoothing coefficient of 0.25 and
 an assumed motion bound of 2 m/s. It uses the longer of the nominal period
-and the acquisition interval, starts from the nominal period for the first
-checked sample, and decays after a long interval. The separate rollback
-continuity margin still uses the demo's motion bound.
+and the acquisition interval. It uses the nominal period alone when no
+prior acquisition is available, and decays after a long interval. The
+separate rollback continuity margin still uses the demo's motion bound.
 
 A residual equal to the threshold passes and clears the streak. The Nth
 consecutive checked sample above it fails with
