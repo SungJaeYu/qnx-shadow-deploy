@@ -381,6 +381,19 @@ class ReceiverEvidence(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "precedes earlier visible decision"):
             assess_receipts(rows, [])
 
+    def test_reconstructed_predecessor_cannot_predate_earlier_decision(self):
+        rows, _, phases = self.fixture()
+        rows[0].update(guarded_release_proof=1, requested_inputs=3)
+        rows[1]["previous_work_completed_offset_ns"] = None
+        rows[2].update(sequence=3, previous_work_completed_offset_ns=99)
+        rows[-1].update(requested_inputs=3, acquired_inputs=3, samples=3, telemetry_records_dropped=1,
+                        outputs=3, selected_outputs=3, delivered_outputs=3,
+                        last_delivered_sequence=3, last_selected_sequence=3,
+                        timing_origin_ns=self.origin)
+        phases[1].update(acquired_ns=self.origin + 1, selected_ns=self.origin + 2)
+        with self.assertRaisesRegex(ValueError, "phase acquisition precedes earlier visible decision"):
+            assess_receipts(rows, [], phases)
+
     def test_dropped_telemetry_keeps_receiver_verdict_separate(self):
         rows, receipts, phase = self.fixture()
         rows.pop(1)

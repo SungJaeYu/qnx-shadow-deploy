@@ -119,6 +119,8 @@ def assess_receipts(rows, receipts, phase_rows=()):
             previous = {"acquired_offset_ns": phase["acquired_ns"] - release_origin,
                         "decision_offset_ns": phase["selected_ns"] - release_origin}
             check(previous["acquired_offset_ns"] >= 0, "previous phase acquisition precedes timing origin")
+            check(earlier_decision is None or previous["acquired_offset_ns"] >= earlier_decision,
+                  "previous phase acquisition precedes earlier visible decision")
         validate_guarded_release(proof_enabled, sample, period_ns, first=sequence == 1, previous=previous)
         if proof_enabled and sequence > 1 and previous is None and earlier_decision is not None:
             check(sample["previous_work_completed_offset_ns"] >= earlier_decision,
