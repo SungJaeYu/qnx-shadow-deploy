@@ -160,8 +160,15 @@ delivery failure signal when diagnostics cannot be read.
 Opt-in sample telemetry adds `output_delivered` and `output_delivery_error`.
 The summary adds `delivered_outputs`, the last selected and delivered
 sequences (zero before the first such result), and the delivery error.
+Sample `source`, `output`, `event`, and `reason` retain the selection
+decision for diagnosis. Split-output samples and summaries also report
+`authority_source` after the write attempt. A delivery failure reports
+`authority_source: "none"` in both rows and `authority_event: "output_stopped"`
+in the sample. The summary carries the failure reason even when the final
+sample is dropped. Selection totals still include that attempted output.
 A delivered output means the kernel accepted the complete record into the
-pipe. `external_delivery` remains `"unmeasured"`. Both writes still run on the
+pipe. A write that returns after the deadline still counts as delivered
+and ends authority. `external_delivery` remains `"unmeasured"`. Both writes still run on the
 broker thread and share scheduling and CPU resources with the rest of the
 process. Pipe buffering provides no receiver acknowledgement, hardware
 actuation evidence, or real-time scheduling guarantee.

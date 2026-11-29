@@ -355,6 +355,7 @@ struct SampleTelemetry {
     double seconds;
     std::optional<double> truth;
     shadow::Phase phase;
+    shadow::Source authority_source;
     unsigned generation;
     int baseline_pid;
     int candidate_pid;
@@ -427,6 +428,8 @@ void serialize_sample(std::ostream& out, const SampleTelemetry& record) {
     out << ",\"acquisition_interval_ms\":";
     milliseconds(out, timing.acquisition_interval_ns);
     if (record.split_output) {
+        out << ",\"authority_source\":\"" << name(record.authority_source) << '"';
+        if (record.delivery_error) out << ",\"authority_event\":\"output_stopped\"";
         out << ",\"shadow_qualification_omitted\":" << (record.shadow_qualification_omitted ? "true" : "false");
         out << ",\"output_delivered\":" << (record.output_delivered ? "true" : "false")
             << ",\"output_delivery_error\":";
@@ -858,8 +861,8 @@ int main(int argc, char** argv) {
                 shadow_qualification_omitted = supervisor.finish_pending_candidate(sample, c, decision);
                 if (shadow_qualification_omitted) ++shadow_qualification_omissions;
             }
+            active_owner = supervisor.phase() == Phase::failed ? Source::none : decision.source;
             if (control) {
-                active_owner = supervisor.phase() == Phase::failed ? Source::none : decision.source;
                 if (control->awaiting_result() && hook_result.empty()) {
                     const auto state = supervisor.phase();
                     const auto* reason = delivery_error ? delivery_error : decision.reason.c_str();
@@ -874,7 +877,8 @@ int main(int argc, char** argv) {
             const SampleTelemetry record{
                 sample, b, c, decision, timing,
                 seconds, trace.empty() && !range_input ? std::optional<double>{truth} : std::nullopt,
-                supervisor.phase(), generation, baseline ? baseline->pid() : -1, candidate ? candidate->pid() : -1,
+                supervisor.phase(), active_owner, generation,
+                baseline ? baseline->pid() : -1, candidate ? candidate->pid() : -1,
                 start, next_release, selected_ns, previous_work_completed_ns, publication_miss,
                 static_cast<bool>(range_input), split_output, shadow_qualification_omitted, output_delivered,
                 delivery_error,
@@ -949,6 +953,7 @@ int main(int argc, char** argv) {
         if (worker_retirement_samples) out << max_worker_retirement_ns;
         else out << "null";
         if (split_output) {
+            out << ",\"authority_source\":\"" << name(active_owner) << '"';
             out << ",\"shadow_qualification_omissions\":" << shadow_qualification_omissions;
             out << ",\"delivered_outputs\":" << delivered_outputs
                 << ",\"last_selected_sequence\":" << last_selected_sequence

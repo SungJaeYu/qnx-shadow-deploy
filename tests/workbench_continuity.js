@@ -5,10 +5,18 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 const elements = new Map();
+const element = () => ({
+  children: [], textContent: "", value: "promote",
+  addEventListener() {},
+  replaceChildren() { this.children = []; },
+  append(...children) { this.children.push(...children); },
+  prepend(child) { this.children.unshift(child); }
+});
 const document = {
+  createElement: element,
   getElementById(id) {
     if (!elements.has(id)) {
-      elements.set(id, {addEventListener() {}, replaceChildren() {}, textContent: "", value: "promote"});
+      elements.set(id, element());
     }
     return elements.get(id);
   }
@@ -51,3 +59,67 @@ assert.equal(shown("missing-label"), "Missing outputs (relay window)");
 evaluate(`accept(terminal, false, relay);`);
 assert.equal(shown("outputs-label"), "Selected outputs (broker total)");
 assert.equal(shown("missing-label"), "Missing outputs (broker total)");
+
+const eventRows = () => document.getElementById("events").children.map(item => [
+  item.children[0].textContent, item.children[1].textContent,
+  item.children[1].children[0].textContent
+]);
+evaluate(`const deliverySample = {
+  type: "sample", sequence: 5, time_s: .5, truth: 10, output: 10, decision_latency_ms: 1,
+  source: "candidate", phase: "failed", event: "candidate_committed", reason: "probation_passed",
+  output_delivered: false, output_delivery_error: "output_reader_disconnected"
+};
+const deliverySummary = {type: "summary", phase: "failed", samples: 5, selected_outputs: 5,
+  missing_selected_outputs: 0, last_selected_sequence: 5, output_delivery_error: "output_reader_disconnected"};
+`);
+for (const [replay, board, sample, late] of [
+  [false, false, true, false], [true, false, true, true], [false, true, true, false],
+  [false, true, false, true], [true, false, false, false]
+]) {
+  evaluate(`reset(); {
+    const board = ${board ? "relay" : "null"};
+    accept({type: "meta", schema: 1, backend: "qnx-native-ipc"}, ${replay}, board);
+    const error = ${late ? '"output_write_returned_after_deadline"' : '"output_reader_disconnected"'};
+    const outcome = ${board} ? {authority_source: "none", authority_event: "output_stopped"} : {};
+    if (${sample}) accept({...deliverySample, ...outcome, output_delivered: ${late},
+      output_delivery_error: error}, ${replay}, board);
+  }`);
+  if (sample) {
+    assert.equal(shown("owner"), "None");
+    assert.equal(shown("outputs"), 1);
+    assert.equal(shown("missing"), 0);
+  }
+  evaluate(`accept({...deliverySummary, output_delivery_error:
+    ${late ? '"output_write_returned_after_deadline"' : '"output_reader_disconnected"'}}, ${replay}, ${board ? "relay" : "null"});`);
+  assert.equal(shown("phase").toLowerCase(), "failed");
+  assert.equal(shown("owner"), "None");
+  assert.equal(shown("baseline-role"), "Stopped");
+  assert.equal(shown("candidate-role"), "Stopped");
+  assert.equal(shown("outputs"), 5);
+  assert.equal(shown("missing"), 0);
+  assert.deepEqual(eventRows(), [["#5", "output stopped",
+    late ? "output write returned after deadline" : "output reader disconnected"]]);
+  if (sample) assert.equal(evaluate("records[1].event"), "candidate_committed");
+}
+evaluate(`accept({type: "error", message: "shadow-demo: output_reader_disconnected last_selected_sequence=5"});`);
+assert.equal(eventRows().length, 1);
+assert.equal(evaluate("records[records.length - 1].type"), "summary");
+evaluate(`reset(); accept({...deliverySample, phase: "committed", output_delivered: true,
+  output_delivery_error: null});`);
+assert.equal(shown("owner"), "candidate");
+assert.deepEqual(eventRows(), [["#5", "candidate committed", "probation passed"]]);
+evaluate(`reset(); accept({type: "summary", phase: "committed", samples: 5, outputs: 5,
+  missing_outputs: 0}, true);`);
+assert.equal(shown("phase"), "committed");
+assert.equal(shown("owner"), "candidate");
+assert.equal(shown("candidate-role"), "Active");
+assert.deepEqual(eventRows(), []);
+evaluate(`reset(); accept({type: "meta", schema: 2, backend: "qnx-native-ipc"}, false, relay);
+accept({...deliverySample, sequence: 4, phase: "probation", event: "candidate_promoted",
+  reason: "qualification_passed", output_delivery_error: null}, false, relay);
+accept({...deliverySummary, authority_source: "none"}, false, relay);`);
+assert.equal(shown("owner"), "None");
+assert.deepEqual(eventRows(), [
+  ["#5", "output stopped", "output reader disconnected"],
+  ["#4", "candidate promoted", "qualification passed"]
+]);

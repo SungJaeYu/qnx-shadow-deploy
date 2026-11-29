@@ -14,7 +14,7 @@ const descriptions = {
   "post-commit-failure": "The candidate fails after the standby has been retired. The broker stops; it cannot roll back."
 };
 let records = [], samples = [], running = false, count = 0, missing = 0;
-let redrawPending = false, watchingBoard = false;
+let redrawPending = false, watchingBoard = false, deliveryFailureShown = false;
 const pretty = value => String(value || "").replaceAll("_", " ");
 function requestDraw() {
   if (!redrawPending) { redrawPending = true; requestAnimationFrame(() => { redrawPending = false; draw(); }); }
@@ -42,7 +42,7 @@ function labelOutputs(scope = "") {
   $("missing-label").textContent = `Missing outputs${scope}`;
 }
 function reset() {
-  records = []; samples = []; count = 0; missing = 0;
+  records = []; samples = []; count = 0; missing = 0; deliveryFailureShown = false;
   showContinuity(); labelOutputs();
   $("events").replaceChildren(); $("error").hidden = true; $("empty").hidden = false;
   $("reference-label").textContent = "Reference";
@@ -61,6 +61,27 @@ function addEvent(row) {
   text.textContent = pretty(row.event); reason.textContent = pretty(row.reason);
   text.append(reason); item.append(sequence, text); $("events").prepend(item);
 }
+const roles = {
+  idle: ["Active", "Not attached"], warming: ["Active", "Preparing state"],
+  shadowing: ["Active", "Shadow"], probation: ["Standby", "Active"],
+  committed: ["Retired", "Active"], rejected: ["Active", "Rejected"],
+  rolled_back: ["Active", "Retired"], failed: ["Stopped", "Stopped"]
+};
+function showAuthority(phase, owner) {
+  const pair = roles[phase] || ["Unknown", "Unknown"];
+  $("phase").textContent = pretty(phase);
+  $("phase").className = `phase ${phase === "failed" ? "bad" : ["rejected", "rolled_back"].includes(phase) ? "warn" : phase === "committed" ? "good" : ""}`;
+  $("owner").textContent = owner === "none" ? "None" : pretty(owner);
+  $("baseline-role").textContent = pair[0];
+  $("candidate-role").textContent = pair[1];
+}
+function showDeliveryFailure(row) {
+  showAuthority("failed", "none");
+  if (deliveryFailureShown) return;
+  addEvent({sequence: row.sequence ?? row.last_selected_sequence ?? row.samples,
+    event: row.authority_event || "output_stopped", reason: row.output_delivery_error});
+  deliveryFailureShown = true;
+}
 function inputSourceLabel(source) {
   if (source === "sensor-trace-mm") return " · sensor trace";
   if (source === "live-range-mm") return " · live range";
@@ -68,6 +89,9 @@ function inputSourceLabel(source) {
 }
 function accept(row, replay = false, board = null) {
   if (!row || typeof row !== "object") throw new Error("Invalid recording row");
+  const terminal = records[records.length - 1];
+  if (row.type === "error" && terminal?.type === "summary" && terminal.output_delivery_error &&
+      row.message?.includes(terminal.output_delivery_error)) return;
   records.push(row);
   if (row.type === "meta") {
     if (![1, 2].includes(row.schema) || !["host-posix-pipes", "qnx-native-ipc"].includes(row.backend)) throw new Error("Unsupported recording schema or backend");
@@ -87,15 +111,14 @@ function accept(row, replay = false, board = null) {
     showContinuity(row);
     if (row.output === null) ++missing; else ++count;
     $("outputs").textContent = count; $("missing").textContent = missing;
-    $("owner").textContent = pretty(row.source); $("latency").textContent = `${Number(row.decision_latency_ms).toFixed(2)} ms`;
+    $("latency").textContent = `${Number(row.decision_latency_ms).toFixed(2)} ms`;
     $("sample-count").textContent = `${samples.length} samples`;
-    $("phase").textContent = pretty(row.phase);
-    $("phase").className = `phase ${row.phase === "failed" ? "bad" : ["rejected", "rolled_back"].includes(row.phase) ? "warn" : row.phase === "committed" ? "good" : ""}`;
-    const roles = {idle: ["Active", "Not attached"], warming: ["Active", "Preparing state"], shadowing: ["Active", "Shadow"], probation: ["Standby", "Active"], committed: ["Retired", "Active"], rejected: ["Active", "Rejected"], rolled_back: ["Active", "Retired"], failed: ["Stopped", "Stopped"]};
-    const pair = roles[row.phase] || ["Unknown", "Unknown"];
-    $("baseline-role").textContent = pair[0]; $("candidate-role").textContent = pair[1];
     $("baseline-check").textContent = pretty(row.baseline_check); $("candidate-check").textContent = pretty(row.candidate_check);
-    if (row.event) addEvent(row);
+    if (row.output_delivery_error) showDeliveryFailure(row);
+    else {
+      showAuthority(row.phase, row.authority_source ?? row.source);
+      if (row.event) addEvent(row);
+    }
     requestDraw();
   } else if (row.type === "deployment") {
     addEvent(row);
@@ -106,14 +129,15 @@ function accept(row, replay = false, board = null) {
   } else if (row.type === "summary") {
     const latest = samples[samples.length - 1];
     showContinuity(board && latest?.sequence !== row.samples ? null : latest, row);
-    if (row.input_error) {
-      $("phase").textContent = "Failed";
-      $("phase").className = "phase bad";
-      $("owner").textContent = "None";
-      $("baseline-role").textContent = "Stopped";
-      $("candidate-role").textContent = "Stopped";
+    if (row.output_delivery_error) showDeliveryFailure(row);
+    else if (row.input_error) {
+      showAuthority("failed", "none");
       addEvent({type: "deployment", after_sequence: row.samples,
         event: "live_range_input_stopped", reason: row.input_error});
+    } else if (row.phase && (row.authority_source || row.phase === "failed" || latest?.sequence !== row.samples)) {
+      const pair = roles[row.phase];
+      const owner = pair?.[0] === "Active" ? "baseline" : pair?.[1] === "Active" ? "candidate" : "none";
+      showAuthority(row.phase, row.authority_source ?? owner);
     }
     const totalSelected = row.selected_outputs ?? row.outputs;
     const totalMissing = row.missing_selected_outputs ?? row.missing_outputs;
@@ -231,7 +255,7 @@ function draw() {
   line(r => r.truth ?? r.input, "#91a1ad", 1.5, []);
   line(r => r.candidate?.position ?? null, "#b96913", 2, [5, 4]);
   line(r => r.output, "#176b89", 2.5, []);
-  for (const row of shown.filter(r => r.event)) {
+  for (const row of shown.filter(r => r.event || r.output_delivery_error)) {
     const px = x(row.time_s); ctx.strokeStyle = "#a8bdca"; ctx.setLineDash([2, 4]); ctx.beginPath(); ctx.moveTo(px, top); ctx.lineTo(px, bottom); ctx.stroke(); ctx.setLineDash([]);
   }
 }

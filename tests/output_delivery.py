@@ -117,9 +117,12 @@ class OutputDelivery(unittest.TestCase):
             self.assertEqual(actual["producer_run_id"], telemetry[0]["producer_run_id"])
             self.assertEqual(actual["position_m"], sample["output"])
             self.assertEqual(actual["source"], sample["source"])
+            self.assertEqual(actual["source"], sample["authority_source"])
+            self.assertNotIn("authority_event", sample)
             self.assertTrue(sample["output_delivered"])
         self.assertEqual(telemetry[-1]["selected_outputs"], 8)
         self.assertEqual(telemetry[-1]["delivered_outputs"], 8)
+        self.assertEqual(telemetry[-1]["authority_source"], "baseline")
         self.assertEqual(telemetry[-1]["telemetry_records_dropped"], 0)
         phases = self.check_write_phases(result.stderr, ["accepted"] * 8)
         origin = telemetry[-1]["timing_origin_ns"]
@@ -197,7 +200,16 @@ class OutputDelivery(unittest.TestCase):
             sink.close()
             self.assertEqual(set(source.read()), {ord("x")})
         self.assertEqual(result.returncode, 4, result.stderr)
-        summary = records(result.stdout)[-1]
+        _, sample, summary = records(result.stdout)
+        self.assertEqual(sample["phase"], "failed")
+        self.assertEqual(sample["source"], "baseline")
+        self.assertIsNotNone(sample["output"])
+        self.assertFalse(sample["output_delivered"])
+        self.assertEqual(sample["authority_source"], "none")
+        self.assertEqual(sample["authority_event"], "output_stopped")
+        self.assertEqual(sample["output_delivery_error"], "output_pipe_full")
+        self.assertEqual(summary["authority_source"], "none")
+        self.assertEqual(summary["output_delivery_error"], "output_pipe_full")
         self.assertEqual(summary["selected_outputs"], 1)
         self.assertEqual(summary["delivered_outputs"], 0)
         self.assertEqual(summary["unprocessed_inputs"], 7)
@@ -205,10 +217,12 @@ class OutputDelivery(unittest.TestCase):
         self.assertIn(b"last_selected_sequence=1 last_delivered_sequence=0", result.stderr)
         self.check_write_phases(result.stderr, ["rejected"])
 
-    def test_closed_authority_pipe_stops_after_preceding_delivery(self):
+    def test_closed_authority_pipe_stops_on_commit_selection(self):
+        command = COMMAND + ["--scenario", "promote", "--qualify", "1", "--probation", "1",
+                             "--period-ms", "400", "--deadline-ms", "300"]
         with pipe() as (source, sink):
             fd = sink.fileno()
-            with subprocess.Popen(COMMAND + ["--output-fd", str(fd), "--phase-timing"], pass_fds=(fd,),
+            with subprocess.Popen(command + ["--output-fd", str(fd), "--phase-timing"], pass_fds=(fd,),
                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE) as process:
                 sink.close()
@@ -218,7 +232,15 @@ class OutputDelivery(unittest.TestCase):
                 source.close()
                 stdout, stderr = process.communicate(timeout=3)
         self.assertEqual(process.returncode, 4, stderr)
-        self.assertEqual(records(stdout)[-1]["delivered_outputs"], 1)
+        _, _, commit_selection, summary = records(stdout)
+        self.assertEqual(commit_selection["event"], "candidate_committed")
+        self.assertEqual(commit_selection["source"], "candidate")
+        self.assertEqual(commit_selection["authority_event"], "output_stopped")
+        self.assertEqual(commit_selection["authority_source"], "none")
+        self.assertEqual(summary["phase"], "failed")
+        self.assertEqual(summary["authority_source"], "none")
+        self.assertEqual(summary["selected_outputs"], 2)
+        self.assertEqual(summary["delivered_outputs"], 1)
         self.assertIn(b"output_reader_disconnected", stderr)
         self.assertIn(b"last_selected_sequence=2 last_delivered_sequence=1", stderr)
         self.check_write_phases(stderr, ["accepted", "rejected"])
@@ -270,6 +292,7 @@ class OutputDelivery(unittest.TestCase):
         self.assertEqual(telemetry[-2]["sequence"], 8)
         self.assertEqual(telemetry[-1]["type"], "summary")
         self.assertEqual(telemetry[-1]["delivered_outputs"], 8)
+        self.assertEqual(telemetry[-1]["authority_source"], "baseline")
         self.assertGreater(telemetry[-1]["telemetry_records_dropped"], 0)
 
     def test_rejects_invalid_output_descriptor_and_aliases(self):
