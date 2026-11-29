@@ -1,6 +1,6 @@
 # Application qualification campaign
 
-The campaign covers the end-to-end application update path on macOS, QNX x86-64 under QEMU, and a physical Raspberry Pi 4. This interim report contains the host and QEMU results. All inputs are synthetic. The physical runs exercise the AArch64 processor, QNX scheduler, native IPC and independent output path with an actuator-free receiver. QEMU exercises native QNX software in a virtual machine. Report timing separately by platform and run.
+The campaign covers the end-to-end application update path on macOS, QNX x86-64 under QEMU, and a physical Raspberry Pi 4. This interim report contains the host, initial QEMU, and initial Pi range results. All inputs are synthetic. The physical runs exercise the AArch64 processor, QNX scheduler, native IPC and independent output path with an actuator-free receiver. QEMU exercises native QNX software in a virtual machine. Report timing separately by platform and run.
 
 ## Runtime and reproduction
 
@@ -18,7 +18,7 @@ python3 tools/qualification/report.py PLATFORM SUMMARY_DIRECTORY \
 
 For the first command, use a fresh writable, executable mount with FIFO and local AF_UNIX support. The collector records the precise broker and producer argument arrays, rendered manifests, executable checksums and child statuses. The analysis output and its exit status are both part of the result. Retain first attempts, even if a later attempt succeeds.
 
-The aggregate TSVs identify one row per capture and phase. The [provenance map](application-qualification-provenance.tsv) uses the first matching capture pattern for each platform. The declared runtime SHA is what the installed kit reported. Any broker override is identified by a separate binary SHA-256. Their verifier is `027db5727a9e279117213ca0c1824c4c005930a8`. Empty fields denote unavailable data. `planned`, `producer_acquired`, `producer_written`, `broker_accepted`, `selected`, `write_accepted` and `received` are independent stages. `missing_receipts` is scheduled inputs without an independent receipt, including intentional stop. A receipt timestamp is taken on target after the complete authority record is read. Equality with its deadline is on time. A receipt before deadline does not cover a later scheduled input rejected by the broker. Decision, accepted write-return and independent receipt distributions measure elapsed time from acquisition. Each uses nearest rank ceil(p*N), with matched and expected counts recorded separately. Observed maxima apply to these runs and conditions. The broker terminal summary supplies `initial_unoccupied_slots` and `skipped_nominal_slots`. These counters are unavailable if the terminal summary is absent. The producer cadence columns separately count adjacent acquisition intervals no longer than the configured period and acquisitions one full period or more beyond their planned release.
+The aggregate TSVs identify one row per capture and phase. The [provenance map](application-qualification-provenance.tsv) uses the first matching capture pattern for each platform. The declared runtime SHA is what the installed kit reported. Any broker override is identified by a separate binary SHA-256. The macOS and QEMU verifier is `027db5727a9e279117213ca0c1824c4c005930a8`. The Pi fallback table uses the reviewed single-deployment analyzer output. `scenario_status` and `timing_status` apply to the entire capture and repeat on each live or restart row. Empty fields denote unavailable data. `planned`, `producer_acquired`, `producer_written`, `broker_accepted`, `selected`, `write_accepted` and `received` are independent stages. `missing_receipts` is scheduled inputs without an independent receipt, including intentional stop. A receipt timestamp is taken on target after the complete authority record is read. Equality with its deadline is on time. A receipt before deadline does not cover a later scheduled input rejected by the broker. Decision, accepted write-return and independent receipt distributions measure elapsed time from acquisition. Each uses nearest rank ceil(p*N), with matched and expected counts recorded separately. Observed maxima apply to these runs and conditions. The broker terminal summary supplies `initial_unoccupied_slots` and `skipped_nominal_slots`. These counters are unavailable if the terminal summary is absent. The producer cadence columns separately count adjacent acquisition intervals no longer than the configured period and acquisitions one full period or more beyond their planned release.
 
 ## Build identities
 
@@ -69,7 +69,7 @@ Use a unique output directory on the QNX6 volume. For example, `sh /data/kit-x86
 | Case | Observed disposition |
 | --- | --- |
 | Original interlock and incompatible manifest | 65/65 and 40/40 independent receipts. The valid interlock candidate reached authority. The incompatible manifest was rejected. |
-| Original rollback | 65/65 independent receipts. Scenario qualification failed. |
+| Original rollback | 65/65 independent receipts. v2 committed, then v3 control returned `broker_unreachable`. The intended rollback fault was unexercised. |
 | Original and repeated 50/30 scalar | 21/65, 18/65, 19/65 and 18/65 independent receipts, with stale input termination. A B follow-up reached 20/65 before the same stop. |
 | Original and repeated 20/10 | Zero receipts in the original and three repeated idle and loaded runs. Both B follow-ups also stopped on stale input before an authority receipt. |
 | Range startup comparison | A produced 0/65. B started all five attempts and produced 65/65 in four. The remaining run stopped on stale input after 37/65. B released the producer on the first opening brace, then checked the complete metadata row. |
@@ -90,7 +90,25 @@ Collector A and all stock binaries came from the installed `a5a9d7d` kit. Collec
 
 ### QNX AArch64 Raspberry Pi 4
 
-Physical observations and additional native runs are pending consolidation. This report makes no physical timing claim.
+The first seven reviewed captures ran QNX 8.0.0 AArch64 on a physical 2 GB Raspberry Pi 4B using a volatile QNX6 RAM volume, native IPC, standard worker launch and default inherited scheduling and affinity. A separate native process independently timestamped each complete output on the target monotonic clock. The loaded arms recorded one runnable loop at start and end. The workload was synthetic range only. It did not exercise a physical sensor. The boot-image digest, BSP package version, and clock resolution are unavailable in these captures.
+
+The [Pi range aggregate](application-qualification-pi4-fallback.tsv) records the case outcomes and all three latency distributions. The captures omitted `source.sha`. Their broker arguments and four on-target executable checksums matched the separately verified compact `a5a9d7d` UART kit listed above. The archive-to-kit identity is therefore recorded separately from a capture-declared revision. The fallback collector SHA-256 is `7a411fc259580d99c49a2fa04d5df2b1808c4d3bf676e9e540ef3d47f8012684`. The 200,182-byte export `issue5-q30-fallback-luna-02.tar.gz` matched SHA-256 `3f730422560e811fb47f5af56ccb0ee692d07b249fff063968ce15c694560444`. Its duplicate capture tree is counted once.
+
+| Case | Acquired / written | Accepted / received | Receipt p99 / max (ms) | Observed disposition |
+| --- | ---: | ---: | ---: | --- |
+| Range | 65/65 | 65/65 | 1.459 / 1.459 | Synthetic range and independent receiver complete. |
+| Candidate | 65/65 | 65/65 | 1.715 / 1.715 | Candidate preparation rejected for insufficient history. Healthy candidate unexercised. |
+| Delay | 65/65 | 65/65 | 1.668 / 1.668 | Candidate preparation rejected for insufficient history. Delay fault unexercised. |
+| Malformed | 22/21 | 20/20 | 1.488 / 1.488 | Sequence 22 in slot 21 rejected. Broker status 5, and all 20 accepted inputs produced a receipt. |
+| Idle 20/10 | 100/100 | 100/100 | 1.479 / 1.493 | One attempt completed. |
+| Loaded 20/10 | 100/100 | 100/100 | 1.461 / 1.466 | One attempt completed with one runnable loop. |
+| Loaded 50/30 | 100/100 | 100/100 | 1.453 / 1.472 | One nominal-budget load attempt completed. |
+
+All 515 accepted inputs produced consecutive independent receipts with the correct position and matching authority source. Decision, accepted write-return and receipt coverage were complete for those inputs. The captures show no observed overruns and no telemetry drops. The single-deployment authority schema records source without per-receipt artifact generation IDs.
+
+The original candidate and delay recipes staged after sample 12 with a manifest requiring 16 replay samples. Both preparations failed with `insufficient_replay_history` after sample 13, and sample 14 recorded the rejection. The incumbent owned all 65 receipts in each run. No candidate IPC delay ran. In the other five cases the default scenario used the built-in candidate for samples 6–9 and returned to baseline at sample 10 with `worker_disconnected`. The malformed case passed its expected fault boundary, while the generic whole-workload verifier failed because processing halted before all 40 planned inputs.
+
+Temperature, structured interlock, durable rolling, recovery and live external I/O remain separate from this fallback range matrix. Additional clean native runs are pending consolidation.
 
 ## Earlier evidence and open limits
 
