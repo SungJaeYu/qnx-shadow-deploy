@@ -1,0 +1,8 @@
+[rpi4]
+arm_64bit=1
+force_turbo=1
+enable_uart=1
+gpu_mem=16
+max_framebuffers=2
+device_tree=bcm2711-rpi-4-b.dtb
+kernel=ifs-rpi4.bin

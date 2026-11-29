@@ -30,6 +30,10 @@ case "$out" in /*) ;; *) echo 'Output directory must be absolute.' >&2; exit 2 ;
 mkdir "$out"
 log=$out/cycles.jsonl
 fifo=$out/control.fifo
+authority_fifo=$out/authority.fifo
+telemetry_fifo=$out/telemetry.fifo
+logger=
+receiver=
 broker=
 controller=
 
@@ -99,6 +103,11 @@ cleanup() {
         fi
     fi
     rm -f "$fifo"
+    if [ -n "${SHADOW_AUTHORITY_RECEIVER:-}" ]; then
+        stop_child "$receiver"
+        stop_child "$logger"
+        rm -f "$authority_fifo" "$telemetry_fifo"
+    fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
@@ -168,7 +177,7 @@ wait_retired() {
 }
 
 summary_seen() {
-    tail -n 1 "$log" | grep -q '^{"type":"summary"'
+    tail -n 1 "$log" | egrep -q '^\{"type":"summary"'
 }
 
 SHADOW_CANDIDATE="$(pwd -P)/shadow-candidate" awk '
@@ -233,9 +242,19 @@ control() {
 }
 
 mkfifo "$fifo"
-./shadow-demo ${profile:+"$profile"} --worker ./shadow-worker --control-stdin --samples "$samples" \
-    --period-ms "$period_ms" --deadline-ms "${SHADOW_DEADLINE_MS:-10}" \
-    > "$log" 2> "$out/stderr" < "$fifo" &
+set -- ./shadow-demo ${profile:+"$profile"} --worker ./shadow-worker --control-stdin --samples "$samples" \
+    --period-ms "$period_ms" --deadline-ms "${SHADOW_DEADLINE_MS:-10}"
+if [ -n "${SHADOW_AUTHORITY_RECEIVER:-}" ]; then
+    mkfifo "$authority_fifo" "$telemetry_fifo"
+    cat < "$telemetry_fifo" > "$log" &
+    logger=$!
+    "$SHADOW_AUTHORITY_RECEIVER" "$out/receipts" < "$authority_fifo" &
+    receiver=$!
+    "$@" --sensor-trace "${SHADOW_ISSUE5_TRACE:?fixed input path required}" --output-fd 4 \
+        < "$fifo" 4> "$authority_fifo" > "$telemetry_fifo" 2> "$out/stderr" &
+else
+    "$@" > "$log" 2> "$out/stderr" < "$fifo" &
+fi
 broker=$!
 printf '%s\n' "$broker" > "$out/broker-pid"
 control &
@@ -251,7 +270,7 @@ while kill -0 "$controller" 2>/dev/null; do
         printf '%s\n' "$code" > "$out/exit"
         [ "$code" -eq 0 ] || fail "broker exited with $code"
     fi
-    if [ "$attempts" -eq 200 ] && ! grep -q '"type":"meta"' "$log"; then
+    if [ "$attempts" -eq 200 ] && ! egrep -q '"type":"meta"' "$log"; then
         fail 'broker startup or FIFO rendezvous timed out'
     fi
     [ "$attempts" -lt "$run_poll_limit" ] || fail 'controller exceeded run timeout'
@@ -260,6 +279,22 @@ while kill -0 "$controller" 2>/dev/null; do
 done
 if wait "$controller"; then code=0; else code=$?; fi
 controller=
-[ "$code" -eq 0 ] && grep -q '^final [0-9][0-9]*$' "$out/retirement" ||
+[ "$code" -eq 0 ] && egrep -q '^final [0-9][0-9]*$' "$out/retirement" ||
     fail 'controller did not complete'
+if [ -n "$receiver" ]; then
+    attempts=0
+    while kill -0 "$receiver" 2>/dev/null || kill -0 "$logger" 2>/dev/null; do
+        [ "$attempts" -lt 100 ] || fail 'receiver or telemetry logger did not finish after broker exit'
+        attempts=$((attempts + 1))
+        sleep 0.05
+    done
+    if wait "$receiver"; then receiver_code=0; else receiver_code=$?; fi
+    receiver=
+    if wait "$logger"; then logger_code=0; else logger_code=$?; fi
+    logger=
+    printf '%s\n' "$receiver_code" > "$out/receiver.exit"
+    printf '%s\n' "$logger_code" > "$out/logger.exit"
+    [ "$logger_code" -eq 0 ] || fail "telemetry logger exited with $logger_code"
+    [ "$receiver_code" -eq 0 ] || fail "receiver exited with $receiver_code"
+fi
 echo "Captured 20 cancellations and a final commit in $out"

@@ -4,30 +4,34 @@ set -euo pipefail
 selection=${1:-stock}
 case "$selection" in stock|issue5|all) ;; *) exit 2 ;; esac
 p=artifacts/pi-images
-layout="$p/.vendor/layout"
-sdk="$p/.vendor/run-sdk.sh"
+layout=tools/pi4/layout
+sdk=tools/pi4/run-sdk.sh
+sensor_source=tools/pi4/sensor
+: "${SHADOW_PI4_FIRMWARE:?Set SHADOW_PI4_FIRMWARE to the pinned Pi boot firmware directory}"
+firmware=$(cd "$SHADOW_PI4_FIRMWARE" && pwd -P)
+firmware_manifest="$PWD/$layout/firmware.sha256"
+(cd "$firmware" && shasum -a 256 -c "$firmware_manifest")
 envdir=artifacts/issue5-environment
 revision=$(git rev-parse HEAD)
 if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
     echo 'Commit tracked changes before building images.' >&2
     exit 2
 fi
-mkdir -p "$p/build"
+mkdir -p "$p/build" "$envdir"
 stage=$(mktemp -d "$p/build/publish.XXXXXX")
 issue_stage=
 trap 'rm -rf "$stage"; if [ -n "$issue_stage" ]; then rm -rf "$issue_stage"; fi' EXIT
 mkdir -p "$stage/sensor" "$stage/symbols"
-cp -p "$p/sensor/README.md" "$stage/sensor/"
-ln -s "../../../sensor/src" "$stage/sensor/src"
+cp -p "$sensor_source/README.md" "$stage/sensor/"
 {
     printf 'shadowdeploy_git=%s\n' "$revision"
-    image_id=$(docker image ls --filter reference=shadowdeploy-qnx-host:24.04 --no-trunc --format '{{.ID}}')
+    image_id=$("${SHADOW_DOCKER:-docker}" image ls --filter "reference=${SHADOW_QNX_IMAGE:-shadowdeploy-qnx-host:24.04}" --no-trunc --format '{{.ID}}')
     test -n "$image_id"
     printf 'sdk_host_image=%s\n' "$image_id"
     printf 'sensor_compiler_variant=gcc_ntoaarch64le\n'
     bash "$sdk" ntoaarch64-g++ --version
     shasum -a 256 "$layout/build-ifs.sh" "$layout/render-image.py"
-    (cd "$p/sensor"; find src -type f -print | LC_ALL=C sort | while IFS= read -r name; do
+    (cd "$sensor_source"; find src -type f -print | LC_ALL=C sort | while IFS= read -r name; do
         shasum -a 256 "$name"
     done)
     shasum -a 256 tools/pi4/build-sensor.sh
@@ -40,7 +44,7 @@ bash "$sdk" bash -c '
     cmake --build build-qnx-pi4 --parallel 2
     python3 tools/verify_qnx_pi4_artifacts.py build-qnx-pi4
     sh tools/pi4/build-sensor.sh "$1" "$2"
-' build-pi4 "$p/sensor" "$stage/sensor" > "$stage/cross-build.log" 2>&1 || {
+' build-pi4 "$sensor_source" "$stage/sensor" > "$stage/cross-build.log" 2>&1 || {
     cat "$stage/cross-build.log" >&2
     exit 1
 }
@@ -82,7 +86,7 @@ for mode in "${modes[@]}"; do
         image="$stage/shadowdeploy-pi4-$mode.img"
         python3 "$layout/wrap-sd.py" "$out/boot.fat" "$image"
         python3 "$layout/check-mounted-image.py" "$image" "$out" \
-            "$p/.vendor/firmware" "$layout/config.txt" > "$out/fat-check.txt" 2>&1 || {
+            "$firmware" "$layout/config.txt" > "$out/fat-check.txt" 2>&1 || {
             cat "$out/fat-check.txt" >&2
             exit 1
         }
@@ -97,7 +101,7 @@ done
 
 if [ "$selection" != stock ]; then
     issue_stage=$(mktemp -d "$envdir/pi4-stage.XXXXXX")
-    bash tools/pi4/build-issue5.sh "$issue_stage" "$stage/sensor/debug" "$revision" "$build_root/debug"
+    bash tools/pi4/build-issue5.sh "$issue_stage" "$stage/sensor/debug" "$revision" "$build_root/debug" "$firmware"
 fi
 
 # Preserve any unrelated files in the existing output directories. The ordered

@@ -42,7 +42,7 @@ cmake --build build-qnx-pi4 --parallel 2
 ```
 
 Require `gcc_ntoaarch64le` in the compiler transcript. The verifier requires
-each of the seven executables to have a little-endian ELF64 AArch64 header and
+each of the eight executables to have a little-endian ELF64 AArch64 header and
 the QNX dynamic interpreter. It also checks candidate manifest identity.
 Prepare a fresh project bundle only after this check succeeds:
 
