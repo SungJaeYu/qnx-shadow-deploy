@@ -1,17 +1,24 @@
 # QNX ShadowDeploy
 
-ShadowDeploy gives a new sensor-processing application the same inputs as the running baseline. A QNX broker checks the candidate's outputs and response times before switching output authority at an input sequence boundary. During probation, the broker keeps the baseline available for fallback. The default example uses a synthetic position stream. [Live range adapter contract and host example](docs/live-range-input.md).
+ShadowDeploy lets QNX engineers qualify a sensor-processing update alongside a running service. The broker gives the candidate the same inputs as the baseline and checks its outputs and response times before switching output authority at an input sequence boundary. It keeps the baseline available for fallback during probation. The default example uses a synthetic position stream. [Live range adapter contract and host example](docs/live-range-input.md).
 
 - [Same-broker lifecycle · 40 seconds](docs/qnx-lifecycle-demo.mp4) follows replay and qualification through promotion, crash, rollback, retry, and commit in one recorded QNX guest run.
 - [Failure-first demo · 44 seconds](docs/native-qnx-demo.mp4) shows deadline failure and other decisions from separate archived QNX guest runs.
 
 [Video sources, reproduction, and release gates](docs/evaluator.md)
 
+## Run on QNX
+
+Start with [QNX build and setup](docs/qnx-setup.md). Use the BSP and SDK target
+components for your hardware, then measure your application under its own
+timing and load requirements.
+
 ## Evaluator overview
+
+- **Physical QNX example.** On Raspberry Pi 4B (2 GB), an independent receiver recorded 250,000/250,000 on-time authority receipts over 25 runs with a deterministic trace and no physical sensor. The configured period, decision deadline, and IPC cutoff were 20 ms, 10 ms, and 7.5 ms. There were zero decision misses and skipped slots under the declared workloads. [Qualification scope](docs/evaluator.md#physical-qnx-qualification-example) · [Public result](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/5#issuecomment-7251293048)
 
 - **Host.** The local workbench runs the compiled broker and separate worker processes over POSIX pipes. The recorded crash-and-retry run selected all 90 outputs and skipped one nominal slot. [Host lifecycle record](docs/evidence/live-lifecycle-2026-11-26.md#host-functional-observation)
 - **QNX x86-64 in QEMU.** Native IPC validation passed the policy and staging checks, live deployment, and all 11 functional scenarios. The 11 scenarios used a 100 ms period and a 75 ms decision budget. At the default 20 ms period, 10 ms budget, and 7.5 ms IPC cutoff, five scenarios stopped early on deadline failures. [Original verification record](docs/verification.md#native-qnx-execution-2026-11-23)
-- **Raspberry Pi 4B (2 GB).** QNX AArch64 application artifacts were cross-built. BSP image provisioning, execution on the physical board, and hardware timing measurements are pending. [Pi qualification procedure](docs/qnx-pi4-qualification.md)
 
 ![ShadowDeploy workbench during a host run](docs/workbench.jpg)
 

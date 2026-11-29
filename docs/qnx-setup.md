@@ -1,6 +1,6 @@
 # QNX setup and target validation
 
-For the physical AArch64 target, see the [Raspberry Pi 4B qualification plan](qnx-pi4-qualification.md).
+For an example of physical AArch64 qualification, see the [Raspberry Pi 4B procedure and result](qnx-pi4-qualification.md).
 
 ## Target configuration
 
@@ -217,7 +217,7 @@ For protocol v2 kernel conformance, build and transfer the QNX-only `qnx-reply-c
 
 Capture the serial session on the Mac, for example with `script -q serial-original.log bash tools/run_qnx_vm.sh`. Export only the project log directory before quitting. The recorded run created a tar archive, printed its `cksum`, sent it as base64 over serial, and verified the decoded host archive's checksum and length. Preserve JSONL bytes and stderr separately; do not scrape only successful summaries. After extraction, run `python3 tools/verify_qnx_logs.py PATH_TO_EXPORTED_LOG_DIRECTORY`. The [evidence README](evidence/qnx-validation-2026-11-23/README.md) records the exact export checksums and limitations.
 
-## Required evidence before declaring QNX support verified
+## QNX validation checklist
 
 - [x] Record package inventory, existing compiler metadata, guest OS version and exact QEMU configuration.
 - [x] Match all installed package versions to the cached 8.0.6 release definition and inspect guest provenance.
@@ -227,11 +227,13 @@ Capture the serial session on the Mac, for example with `script -q serial-origin
 - [x] Exercise cancel/retry, replay failure and backlog overflow; record baseline PID continuity in live runs.
 - [x] Verify observed native timeout return, child exit, connection cleanup and rejection of stale observations across retries.
 - [x] Observe SEND- and REPLY-blocked timeout behavior in the gated QEMU fixture at 112.5 ms.
-- [ ] Observe the complete 7.5 ms default-budget fixture. The QEMU attempts at that budget were inconclusive.
+- [x] Observe all 12 cases at the 7.5 ms cutoff via direct procfs observation on x86-64 QEMU. The external observer was inconclusive. [Fixture evidence](qnx-ipc-fixture.md#observer-comparison-on-qnx-x86-64)
+- [ ] Observe the gated SEND/REPLY matrix on the physical target.
 - [x] Verify sample continuity across promotion and rollback; preserve default-budget missing outputs.
 - [ ] Measure decision and release timing under declared CPU/memory load with chosen priorities.
 - [x] Retain QEMU guest logs and check in the recorded English lifecycle recap.
-- [ ] Save original Pi 4B logs and compare them with workbench evidence.
+- [x] Retain original Pi 4B workload archives and verify authority receipts independently. [Published result](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/5#issuecomment-7251293048)
+- [ ] Compare an exported Pi 4B trace with workbench replay.
 
 See the [pre-board campaign record](evidence/qnx-preboard-campaign-2026-11-26.md)
 for fresh runs, source and image hashes, and timing limits.
@@ -241,7 +243,7 @@ for fresh runs, source and image hashes, and timing limits.
 | QNX mechanism | Project use | Verification state |
 | --- | --- | --- |
 | `ChannelCreate`, `ConnectAttach`, `MsgSend`, `MsgReceive`, `MsgReply` | Broker-to-worker request/reply with matching input sequence and a single output owner | Native functional scenarios, connection snapshots and repeated deployment passed |
-| `TimerTimeout` with monotonic absolute SEND/REPLY limits | Bound IPC blocking when a worker stalls or fails to reply | Gated SEND and REPLY timeouts observed in QEMU at 112.5 ms. Default-budget and board gates remain. |
+| `TimerTimeout` with monotonic absolute SEND/REPLY limits | Bound IPC blocking when a worker stalls or fails to reply | Gated SEND and REPLY timeouts observed in QEMU at 7.5 ms and 112.5 ms. The physical-target fixture remains open. |
 | Separate process address spaces and `posix_spawn` | Keep candidate filter state separate; terminate/reap an owned failed candidate | Host and QNX lifecycle checks passed; no owned child remained after exit |
 | Message priority inheritance and real-time thread scheduling | Intended basis for chosen broker/worker priorities under load | No explicit priority configuration or target evidence yet |
 

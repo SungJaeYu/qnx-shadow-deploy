@@ -3,10 +3,20 @@
 The official QNX SDP 8.0 BSP covers the Raspberry Pi 4 Model B with 2 GB RAM
 and uses 64-bit AArch64. The artifacts below are project executables and a
 candidate manifest. Build and provision the boot image separately with the
-vendor's BSP instructions. Hardware qualification is pending.
+vendor's BSP instructions.
 [QNX Pi 4 BSP guide](https://www.qnx.com/developers/docs/BSP8.0/com.qnx.doc.bsp_raspberrypi.bcm2711.rpi4_8.0/topic/about.html),
 [installation notes](https://www.qnx.com/developers/docs/BSP8.0/com.qnx.doc.bsp_raspberrypi.bcm2711.rpi4_8.0/topic/install_notes.html),
 [BSP build](https://www.qnx.com/developers/docs/BSP8.0/com.qnx.doc.bsp_raspberrypi.bcm2711.rpi4_8.0/topic/common/bsp_build.html).
+
+## Recorded qualification
+
+The [physical QNX qualification result](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/5#issuecomment-7251293048) covers the
+deterministic-trace workload matrix on a Pi 4B (2 GB) with QNX SDP 8.0.6 /
+BSP 837 Debug at ShadowDeploy revision `6474d5a`. See the
+[configuration, authority receipts, and telemetry losses](evaluator.md#physical-qnx-qualification-example)
+before applying the procedure to your own build. Dedicated Pi SEND/REPLY
+fixture coverage, physical sensor input, and external telemetry remain
+separate gates.
 
 ## Build and preflight on the host
 
@@ -333,13 +343,13 @@ evidence is explicitly approved for publication.
 
 ## Follow-up issue gates
 
-| Issue | Future acceptance |
+| Issue | Evidence and follow-up |
 | --- | --- |
 | [#1](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/1) timing diagnosis | After the functional pass, collect per-sequence same-clock monotonic acquisition, dispatch, IPC start/completion/timeout and decision/publication timestamps. Capture nominal release and actual release to separate release lateness from decision latency. Correlate wait state, scheduling, timer resolution and output backpressure with misses. Keep unclassified and inconclusive traces. Reproduce the same instrumentation on QEMU to attribute historical QEMU misses. Use Pi traces to characterize the physical board. |
 | [#3](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/3) state and cleanup | Reproduce the fixture matrix at 7.5 ms and 112.5 ms on the Pi with evidence of actual SEND/REPLY, peer exit behavior, no stale second completion, descriptor/connection return, child cleanup and recovery. Separately exercise live cancellation during active replay and at the transition to live qualification. Retain a race attempt as inconclusive if the required interval cannot be observed. |
 | [#4](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/4) active-path isolation | Use #1 evidence, then specify and verify a bounded candidate wait relative to the baseline decision deadline and a bounded telemetry queue with observable drop counters. Preserve baseline authority and fallback and measure complete behavior at idle, CPU/memory contention and a slow reader, including cleanup and output loss. |
-| [#5](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/5) load and repeatability | After #1/#3/#4 acceptance, predeclare five runs of at least 10,000 samples per condition and at least 20 cancel/retry cycles per condition. Measure idle, CPU load, memory load, slow telemetry reader and combined load at the unchanged default budget. Require stable baseline PID until intended retirement, no leaked processes or connections, no output loss in non-failure scenarios and zero observed unexpected misses. Keep and report every run, including interrupted runs. |
-| [#6](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/6) demo | After the above gates, record a target session showing Pi identity, baseline PID, stage/reject/cancel/retry/promote/rollback and cleanup. Use the workbench to replay the exact exported board trace; link revision, hashes, run parameters and complete outcome. |
+| [#5](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/5) load and repeatability | Completed on the recorded board and image. Use the [published workload and results](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/5#issuecomment-7251293048) to reproduce the matrix or qualify another configuration. |
+| [#6](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/6) demo | The [recorded demonstration](evaluator.md#recorded-same-broker-lifecycle) uses the historical guest run. For a physical-target demonstration, record target identity and deployment events and replay the exact exported trace with its revision, hashes, parameters, and outcome. |
 | [#8](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/8) tracker | Link versioned evidence for each gate and record separate dispositions for host, QEMU, Pi functional, Pi IPC and Pi timing/load. Close only the gate supported by the recorded runs. |
 | [#10](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/10) supported development host | Follow [the supported x86-64 installation](qnx-setup.md#obtain-and-activate-the-sdk). Record QSC version, installed package inventory and a fresh compiler transcript. Build and retain hashes and architecture evidence for the five x86 project targets (`shadow-demo`, `shadow-worker`, `shadow-candidate`, `policy-tests`, `staging-tests`) plus manifest. Record any x86 fixture outputs alongside the x86 archive and keep all AArch64 artifacts in their own archive. |
 
