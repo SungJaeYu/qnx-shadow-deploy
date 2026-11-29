@@ -1,6 +1,6 @@
 # Application qualification campaign
 
-The campaign covers the end-to-end application update path on macOS, QNX x86-64 under QEMU, and a physical Raspberry Pi 4. This interim report contains the host, initial QEMU, and initial Pi range results. All inputs are synthetic. The physical runs exercise the AArch64 processor, QNX scheduler, native IPC and independent output path with an actuator-free receiver. QEMU exercises native QNX software in a virtual machine. Report timing separately by platform and run.
+The campaign covers the end-to-end application update path on macOS, QNX x86-64 under QEMU, and a physical Raspberry Pi 4. This interim report contains the host, QEMU campaign and recovery repeats, and initial Pi range results. All inputs are synthetic. The physical runs exercise the AArch64 processor, QNX scheduler, native IPC and independent output path with an actuator-free receiver. QEMU exercises native QNX software in a virtual machine. Report timing separately by platform and run.
 
 ## Runtime and reproduction
 
@@ -100,6 +100,28 @@ The [clean QEMU aggregate](application-qualification-qemu-clean.tsv) records fou
 | 150 / 110 / 82.5 | Crash-restart | Both commits completed, then the broker was killed at 80 and its old incumbent was observed absent. The live run produced 80 consecutive receipts. Decision timing was recovered from sample telemetry, with no live phase records or accepted write-return timing. Restart exited 2 on control socket bind with `Address already in use`, before any of 20 requested receipts. The endpoint owner is unresolved. |
 
 The supplemental collector used a 120 s watchdog and the 150/110/82.5 ms workload. Ordinary restart provides functional recovery evidence under those conditions. It is separate from the failed stock 50/30 runs and the failed post-kill restart. The surviving `shadow-state-4` descriptor named v3 after the kill. Restart produced no authority output.
+
+#### QEMU same-path crash recovery from clean tree 5971191
+
+The [QEMU recovery aggregate](application-qualification-qemu-recovery.tsv) contains one crash-restart case from the archived repeat at `5971191fef3bd7e5f2912309954b0d03dadde93e`. It ran QNX 8.0.0 x86-64 under QEMU TCG with two vCPUs, 1 GiB of guest memory, QNX6 storage and synthetic temperature inputs. The supplemental functional profile used a 250 ms period, a 180 ms decision and receipt deadline, a 135 ms IPC budget and a 120 s watchdog. The 840,025-byte export `qnx-5971191-socket-restart.tar.gz` matched SHA-256 `87be0c952a017b13ec4a65820465757b45e714c246e37835d462d96e4915caec`. The embedded x86-64 kit matched SHA-256 `cfe677babeceef60d7be7ec70b6d62194fb6e394f3cb745050699c9ec66a808e`. Its broker matched SHA-256 `416473bf9987ead2ca4c278fa4207ec62601254635dfea44bc08f869c2df2d7b`. The collector added socket probes and a restart current-state query.
+
+| Phase | Acquired / written | Accepted / received | Observed disposition |
+| --- | ---: | ---: | --- |
+| Live through injected kill | 81/80 | Unavailable / 80 | One broker durably committed v2 at sample 28 and v3 at 56. The collector observed sample 80, sent SIGKILL and recorded exit 137. Independent receipts covered sequences 1–80, and the cleanup check found the recorded incumbent worker absent. |
+| Restart at the same private control pathname | 20/20 | 20/20 | A broker with a new run ID bound the original pathname. Its current-state query reported the pinned v3 object from the durable descriptor. All 20 independent receipts carried baseline authority from `temperature-v3`, generation 2, starting at the first output. Broker, producer, receiver and telemetry processes exited zero. |
+
+After the kill, the observation-only probe found a socket with the expected owner, acquired the regular-file lease and matched the 16-byte device/inode record. Its connection attempt returned `ENOENT` and it recorded no unlink attempt. The live probe ran before bind, so the small standalone fixture supplies the separate live-listener observation of a held lease and successful connect. The integrated repeat checked the recorded old incumbent only. A global process and descriptor leak audit is unavailable.
+
+| Phase | Acquisition to | Matched / expected | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Live | Decision | 80 / unavailable | 19.200 | 31.891 | 35.869 | 35.869 |
+| Live | Accepted write return | 0 / unavailable | — | — | — | — |
+| Live | Independent receipt | 80 / 80 | 20.430 | 32.927 | 37.131 | 37.131 |
+| Restart | Decision | 20 / 20 | 24.236 | 34.046 | 35.822 | 35.822 |
+| Restart | Accepted write return | 20 / 20 | 26.177 | 36.093 | 37.776 | 37.776 |
+| Restart | Independent receipt | 20 / 20 | 25.727 | 35.965 | 37.808 | 37.808 |
+
+All 100 observed receipts were on time. The killed broker left no terminal summary or phase records. Live decision timing came from sample telemetry. Live accepted, selected, accepted write-return, telemetry drop and slot counters remain unavailable. The restart recorded all 20 timing phases and zero telemetry drops. The reviewed analyzer returned scenario pass, timing incomplete and exit 77. This emulated run verifies same-path process recovery under the supplemental profile. Stock-budget timing and physical power-loss recovery remain open. The earlier QNX mount, stale input and same-path bind failures remain recorded above. [Native recovery evidence on #31](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/31#issuecomment-7257825665), [merged recovery fix in PR44](https://github.com/SungJaeYu/qnx-shadow-deploy/pull/44).
 
 ### QNX AArch64 Raspberry Pi 4
 
