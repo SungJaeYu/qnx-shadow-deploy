@@ -52,7 +52,7 @@ class DeploymentHook(unittest.TestCase):
             self.addCleanup(broker.stdin.close)
         self.addCleanup(self.stop, broker)
         if stdout is None and wait_for_ready:
-            self.wait_for(lambda r: r.get("sequence") == 8)
+            self.wait_for(lambda r: r.get("sequence") == 8, broker=broker)
         return broker
 
     @staticmethod
