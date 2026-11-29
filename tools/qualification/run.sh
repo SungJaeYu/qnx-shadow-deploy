@@ -152,10 +152,11 @@ run_broker() {
     mkdir "$run"
     mkfifo "$pipes/input" "$pipes/output" "$pipes/telemetry" "$pipes/start" "$pipes/drain" "$pipes/deploy"
     printf '%s\n' "$samples" >"$run/requested"
+    # The QNX shell treats an empty "$@" as unset under nounset.
     printf '%s\n' "$bin/$broker" --worker "$bin/$worker" --config "$out/profile.conf" \
         "$fd" 3 --output-fd 4 --control-socket "$pipes/control" --samples "$samples" \
         --period-ms "$period" --deadline-ms "$deadline" --qualify "$qualify" --probation "$probation" \
-        --phase-timing "$@" >"$run/broker.argv"
+        --phase-timing ${1+"$@"} >"$run/broker.argv"
     if [ "$first_stage" -gt 0 ]; then
         (
             ctl_pid=
@@ -219,7 +220,7 @@ run_broker() {
     "$bin/$broker" --worker "$bin/$worker" --config "$out/profile.conf" \
         "$fd" 3 --output-fd 4 --control-socket "$pipes/control" --samples "$samples" \
         --period-ms "$period" --deadline-ms "$deadline" --qualify "$qualify" --probation "$probation" \
-        --phase-timing "$@" 3<"$pipes/input" 4>"$pipes/output" >"$pipes/telemetry" 2>"$run/broker.stderr" &
+        --phase-timing ${1+"$@"} 3<"$pipes/input" 4>"$pipes/output" >"$pipes/telemetry" 2>"$run/broker.stderr" &
     service=$!
     pids="$pids $service"
     printf '%s\n' "$service" >"$run/broker.pid"
