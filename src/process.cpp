@@ -112,12 +112,13 @@ TransportStatus status(IoResult r) {
 } // namespace
 struct WorkerProcess::Impl {
     pid_t child = -1;
+    ApplicationPeer peer;
     int input = -1, output = -1;
 #ifdef __QNXNTO__
     int connection = -1;
 #endif
     struct Task {
-        Sample sample;
+        ServiceSample sample;
         std::uint64_t deadline;
         std::promise<Observation> promise;
         WorkerExchangeTiming* timing;
@@ -146,53 +147,72 @@ struct WorkerProcess::Impl {
     void require_idle() const {
         if (busy || stopping) throw std::logic_error("Worker already has an outstanding sample");
     }
-    Observation exchange(const Sample& sample, std::uint64_t deadline, WorkerExchangeTiming* timing) {
+    template<class Reply>
+    TransportStatus exchange_wire(const void* request, std::size_t length, Reply& reply,
+                                  std::uint64_t deadline, WorkerExchangeTiming* timing) {
+#ifdef __QNXNTO__
+        struct {
+            Reply reply{};
+            std::array<unsigned char, 8> guard{};
+        } receive;
+        const auto ipc_start_ns = timing ? monotonic_ns() : 0;
+        // No intervening kernel call may clear the timeout before MsgSend.
+        if (TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY | TIMER_ABSTIME,
+                         nullptr, &deadline, nullptr) == -1) return TransportStatus::disconnected;
+        const long result = MsgSend(connection, request, length, &receive, sizeof(receive));
+        const int send_error = result == -1 ? errno : 0;
+        if (timing) {
+            timing->ipc_start_ns = ipc_start_ns;
+            timing->ipc_end_ns = monotonic_ns();
+        }
+        if (result == -1)
+            return send_error == ETIMEDOUT ? TransportStatus::timeout : TransportStatus::disconnected;
+        if (result != static_cast<long>(sizeof(Reply)) || receive.guard != cleared_reply_guard)
+            return TransportStatus::protocol_error;
+        reply = receive.reply;
+        return TransportStatus::ok;
+#else
+        if (timing) timing->ipc_start_ns = monotonic_ns();
+        auto result = status(write_until(input, request, length, deadline));
+        if (result == TransportStatus::ok) result = status(read_until(output, &reply, sizeof(reply), deadline));
+        if (timing) timing->ipc_end_ns = monotonic_ns();
+        return result;
+#endif
+    }
+    Observation exchange(const ServiceSample& sample, std::uint64_t deadline, WorkerExchangeTiming* timing) {
         Observation o;
         if (!usable) { o.completed_ns = monotonic_ns(); return o; }
         const auto checked_ns = monotonic_ns();
         if (checked_ns >= deadline) {
             if (timing) timing->pre_expiry_ns = checked_ns;
             o.status = TransportStatus::timeout;
-        } else {
-#ifdef __QNXNTO__
-            NativeEstimateReply receive{};
-            // This boundary includes arming the timeout when MsgSend is entered.
-            const auto ipc_start_ns = timing ? monotonic_ns() : 0;
-            // No intervening kernel call may clear the timeout before MsgSend.
-            // ChannelCreate(0) in the worker intentionally omits _NTO_CHF_UNBLOCK.
-            if (TimerTimeout(CLOCK_MONOTONIC,
-                             _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY | TIMER_ABSTIME,
-                             nullptr, &deadline, nullptr) == -1) {
-                o.status = TransportStatus::disconnected;
-            } else {
-                const long result = MsgSend(connection, &sample, sizeof(sample), &receive, sizeof(receive));
-                const int send_error = result == -1 ? errno : 0;
-                if (timing) {
-                    timing->ipc_start_ns = ipc_start_ns;
-                    timing->ipc_end_ns = monotonic_ns();
-                }
-                if (result == -1) {
-                    o.status = send_error == ETIMEDOUT ? TransportStatus::timeout : TransportStatus::disconnected;
-                } else if (valid_native_estimate_reply(receive, result)) {
-                    o.estimate = receive.reply.estimate;
-                    o.status = TransportStatus::ok;
-                } else {
-                    o.status = TransportStatus::protocol_error;
-                }
-            }
-#else
-            if (timing) timing->ipc_start_ns = monotonic_ns();
-            o.status = status(write_until(input, &sample, sizeof(sample), deadline));
+        } else if (peer.id.empty()) {
             EstimateReply reply{};
-            if (o.status == TransportStatus::ok) {
-                o.status = status(read_until(output, &reply, sizeof(reply), deadline));
-            }
-            if (timing) timing->ipc_end_ns = monotonic_ns();
+            o.status = exchange_wire(static_cast<const Sample*>(&sample), sizeof(Sample), reply, deadline, timing);
             if (o.status == TransportStatus::ok) {
                 if (valid_estimate_reply(reply)) o.estimate = reply.estimate;
                 else o.status = TransportStatus::protocol_error;
             }
-#endif
+        } else {
+            ApplicationSample input_message;
+            input_message.sequence = sample.sequence;
+            input_message.acquired_ns = sample.acquired_ns;
+            input_message.size = peer.input_size;
+            input_message.payload = sample.payload;
+            ApplicationReply reply{};
+            o.status = exchange_wire(&input_message, sizeof(input_message), reply, deadline, timing);
+            if (o.status == TransportStatus::ok) {
+                const auto& output = reply.output;
+                if (!valid_header(output.header, Kind::estimate, application_protocol_version) ||
+                    output.size != peer.output_size || output.reserved || reply.footer != estimate_reply_footer) {
+                    o.status = TransportStatus::protocol_error;
+                } else {
+                    o.estimate.header = output.header;
+                    o.estimate.sequence = output.sequence;
+                    o.estimate.acquired_ns = output.acquired_ns;
+                    o.estimate.payload = output.payload;
+                }
+            }
         }
         o.completed_ns = monotonic_ns();
         if (o.completed_ns > deadline) o.status = TransportStatus::timeout;
@@ -256,17 +276,20 @@ void validate_qnx_guest_profile() {
 #endif
 
 WorkerProcess::WorkerProcess(const std::string& executable, const std::string& mode, unsigned fault_after,
-                             WorkerLaunch launch)
+                             WorkerLaunch launch, const ApplicationPeer& peer)
     : impl_(std::make_unique<Impl>()) {
+    impl_->peer = peer;
     Pipe to_child, from_child;
     SpawnActions actions;
     actions.dup(to_child.fd[0], STDIN_FILENO);
     actions.dup(from_child.fd[1], STDOUT_FILENO);
     for (int fd : {to_child.fd[0], to_child.fd[1], from_child.fd[0], from_child.fd[1]}) actions.close_fd(fd);
     std::string count = std::to_string(fault_after);
-    char* args[]{const_cast<char*>(executable.c_str()), const_cast<char*>(mode.c_str()), count.data(), nullptr};
+    char* args[]{const_cast<char*>(executable.c_str()), const_cast<char*>(mode.c_str()), count.data(),
+                 peer.id.empty() ? nullptr : const_cast<char*>(peer.id.c_str()), nullptr};
     int error;
     if (launch == WorkerLaunch::qnx_guest_candidate) {
+        if (!peer.id.empty()) throw std::invalid_argument("guest candidate launcher requires the v2 range contract");
 #if defined(__QNXNTO__) && defined(__x86_64__)
         require_guest_headroom();
         const char* launcher = guest_launcher_path();
@@ -285,8 +308,21 @@ WorkerProcess::WorkerProcess(const std::string& executable, const std::string& m
     impl_->input = to_child.release(1); impl_->output = from_child.release(0);
     nonblocking(impl_->input); nonblocking(impl_->output);
     Hello hello{};
-    if (read_until(impl_->output, &hello, sizeof(hello), monotonic_ns() + 3000000000ULL) != IoResult::ok ||
-        !valid_header(hello.header, Kind::hello) || hello.reserved != 0) throw std::runtime_error("Worker handshake failed");
+    const auto hello_deadline = monotonic_ns() + 3000000000ULL;
+    const auto version = peer.id.empty() ? protocol_version : application_protocol_version;
+    if (read_until(impl_->output, &hello, sizeof(hello), hello_deadline) != IoResult::ok ||
+        !valid_header(hello.header, Kind::hello, version) || hello.reserved != 0)
+        throw std::runtime_error("Worker handshake failed");
+    if (!peer.id.empty()) {
+        ApplicationHello identity{};
+        ApplicationHello expected{};
+        if (peer.id.size() >= identity.id.size()) throw std::invalid_argument("Invalid worker contract ID");
+        std::copy(peer.id.begin(), peer.id.end(), expected.id.begin());
+        if (read_until(impl_->output, &identity, sizeof(identity), hello_deadline) != IoResult::ok ||
+            identity.id != expected.id || identity.reserved != expected.reserved ||
+            identity.input_size != peer.input_size || identity.output_size != peer.output_size)
+            throw std::runtime_error("Worker application contract mismatch");
+    }
 #ifdef __QNXNTO__
     if (hello.channel < 0) throw std::runtime_error("Worker has no QNX channel");
     impl_->connection = ConnectAttach(ND_LOCAL_NODE, impl_->child, hello.channel, _NTO_SIDE_CHANNEL, 0);
@@ -304,7 +340,7 @@ WorkerProcess::WorkerProcess(const std::string& executable, const std::string& m
     implementation->dispatch = std::thread([implementation] { implementation->loop(); });
 }
 WorkerProcess::~WorkerProcess() = default;
-std::future<Observation> WorkerProcess::submit(Sample sample, std::uint64_t deadline,
+std::future<Observation> WorkerProcess::submit(ServiceSample sample, std::uint64_t deadline,
                                                WorkerExchangeTiming* timing) {
     if (timing) timing->submit_ns = monotonic_ns();
     std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -315,7 +351,7 @@ std::future<Observation> WorkerProcess::submit(Sample sample, std::uint64_t dead
     return future;
 }
 #ifdef __QNXNTO__
-Observation WorkerProcess::exchange_direct(const Sample& sample, std::uint64_t deadline,
+Observation WorkerProcess::exchange_direct(const ServiceSample& sample, std::uint64_t deadline,
                                            WorkerExchangeTiming* timing) {
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);

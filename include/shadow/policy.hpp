@@ -4,6 +4,16 @@
 #include <string>
 
 namespace shadow {
+struct ApplicationContract {
+    std::string id, quantity, unit;
+    double minimum = 0, maximum = 0, max_rate = 0, max_step = 0, rollback_slew = 0, residual = 0;
+    const shadow_application_v1* native = nullptr;
+    bool scalar() const { return !id.empty() && !native; }
+    std::uint32_t input_size() const { return native ? native->input_size : sizeof(double); }
+    std::uint32_t output_size() const { return native ? native->output_size : sizeof(ScalarOutput); }
+    std::string stamp() const { return scalar() ? id + ":" + quantity + ":" + unit : id; }
+    ApplicationPeer peer() const { return {id, input_size(), output_size()}; }
+};
 struct Contract {
     std::uint64_t deadline_ns = 10000000;
     double max_position_m = 1000;
@@ -15,16 +25,18 @@ struct Contract {
     double residual_allowance_m = 1.0;
     unsigned residual_excess_samples = 5;
     bool residual_demo_lag = true;
+    ApplicationContract application;
 };
 enum class Phase { idle, warming, shadowing, probation, finalizing, committed, rejected, rolled_back, failed };
 enum class Source { none, baseline, candidate };
 const char* name(Phase phase);
 const char* name(Source source);
-std::string check_observation(const Sample&, const Observation&, const std::optional<Estimate>&,
+bool accepts_input(const ServiceSample&, const Contract&);
+std::string check_observation(const ServiceSample&, const Observation&, const std::optional<ServiceEstimate>&,
                               const Contract&, std::uint64_t receipt_origin_ns);
 class PositionResidualMonitor {
 public:
-    bool accepts(const Sample& sample, const Estimate& estimate, std::uint64_t interval_ns, const Contract& contract);
+    bool accepts(const ServiceSample& sample, const ServiceEstimate& estimate, std::uint64_t interval_ns, const Contract& contract);
 private:
     std::optional<double> filter_lag_allowance_m_;
     unsigned consecutive_excesses_ = 0;
@@ -34,7 +46,7 @@ enum class DurableCommit { waiting, authorized, confirmed, retryable_failure, in
 struct Decision {
     Phase phase = Phase::shadowing;
     Source source = Source::none;
-    std::optional<Estimate> output;
+    std::optional<ServiceEstimate> output;
     std::string event;
     std::string reason;
     std::string baseline_check;
@@ -43,16 +55,19 @@ struct Decision {
 class Supervisor {
 public:
     explicit Supervisor(Contract contract, bool candidate_started = true, bool durable = false);
-    Decision step(const Sample& sample, const Observation& baseline, const Observation& candidate,
+    Decision step(const ServiceSample& sample, const Observation& baseline, const Observation& candidate,
                   bool candidate_pending = false, DurableCommit commit = DurableCommit::waiting,
                   const char* persistence_reason = nullptr);
-    bool finish_pending_candidate(const Sample& sample, const Observation& candidate, Decision& decision);
+    bool finish_pending_candidate(const ServiceSample& sample, const Observation& candidate, Decision& decision);
     Decision stop_output(const std::string& reason);
     bool begin_staging();
     void adopt_committed();
-    void begin_shadowing(const Estimate& last_replayed);
+    void begin_shadowing(const ServiceEstimate& last_replayed, const PositionResidualMonitor& replay_monitor = {});
     void reject_staging(const std::string& reason);
     bool request_cancel();
+    bool application_promotion_ready() const {
+        return !contract_.application.id.empty() && qualified_ >= contract_.qualification_samples;
+    }
     Phase phase() const { return phase_; }
     bool needs_baseline() const { return phase_ != Phase::committed && phase_ != Phase::failed; }
     bool needs_candidate() const {
@@ -67,8 +82,9 @@ private:
     std::uint64_t last_sequence_ = 0;
     std::uint64_t last_acquired_ns_ = 0;
     std::uint64_t last_sample_interval_ns_ = 0;
-    std::optional<Estimate> last_baseline_, last_candidate_, last_output_;
+    std::optional<ServiceEstimate> last_baseline_, last_candidate_, last_output_;
     PositionResidualMonitor baseline_residual_, candidate_residual_;
+    Source last_source_ = Source::none;
     bool cancel_requested_ = false;
     std::string pending_event_, pending_reason_;
 };

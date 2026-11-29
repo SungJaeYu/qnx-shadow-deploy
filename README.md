@@ -8,6 +8,10 @@ ShadowDeploy lets QNX engineers qualify a sensor-processing update alongside a r
 
 [Video sources, reproduction, and release gates](docs/evaluator.md)
 
+## Integrate your application
+
+Use a settings file for scalar measurements such as temperature, or link a C or C++ adapter for structured messages such as a digital interlock. Both paths use the broker's replay, qualification, authority and rollback. [Application integration guide and runnable examples](docs/application-contracts.md)
+
 ## Run on QNX
 
 Start with [QNX build and setup](docs/qnx-setup.md). Use the BSP and SDK target
@@ -33,7 +37,7 @@ timing and load requirements.
 
 ## Run the host demo
 
-On Linux or macOS, use CMake 3.20+, a C++17 compiler, and Python 3.9+.
+On Linux or macOS, use CMake 3.20+, C11 and C++17 compilers, and Python 3.9+.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug

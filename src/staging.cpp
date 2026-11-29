@@ -44,7 +44,7 @@ bool valid_worker_mode(const std::string& mode) {
                                          "stale", "bad-header", "offset"};
     return std::find(modes.begin(), modes.end(), mode) != modes.end();
 }
-CandidateManifest read_manifest(const std::string& path) {
+CandidateManifest read_manifest(const std::string& path, const ApplicationContract& application) {
     // Do not open a FIFO or wait on a device masquerading as a local manifest.
     const int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) throw std::runtime_error("manifest_open_failed");
@@ -77,11 +77,14 @@ CandidateManifest read_manifest(const std::string& path) {
         "os", "contract", "replay_samples", "mode", "fault_after"};
     if (fields.size() != keys.size()) throw std::runtime_error("manifest_field_set_mismatch");
     for (const auto& key : keys) if (!fields.count(key)) throw std::runtime_error("manifest_field_set_mismatch");
-    if (fields.at("format") != "1" || fields.at("protocol") != std::to_string(protocol_version))
+    const auto version = application.id.empty() ? protocol_version : application_protocol_version;
+    const auto expected_format = application.id.empty() ? "1" : "2";
+    if (fields.at("format") != expected_format || fields.at("protocol") != std::to_string(version))
         throw std::runtime_error("manifest_protocol_mismatch");
     if (fields.at("architecture") != native_architecture() || fields.at("os") != native_os())
         throw std::runtime_error("manifest_target_mismatch");
-    if (fields.at("contract") != "position-m-velocity-mps-v1")
+    const auto expected_contract = application.id.empty() ? "position-m-velocity-mps-v1" : application.stamp();
+    if (fields.at("contract") != expected_contract)
         throw std::runtime_error("manifest_contract_mismatch");
     auto number = [&](const std::string& key, unsigned maximum) {
         const auto& text = fields.at(key);
@@ -105,31 +108,32 @@ CandidateManifest read_manifest(const std::string& path) {
     }
     if (stat(result.executable.c_str(), &info) || !S_ISREG(info.st_mode) || access(result.executable.c_str(), X_OK))
         throw std::runtime_error("manifest_executable_unavailable");
-    if (!valid_worker_mode(result.mode)) throw std::runtime_error("manifest_unknown_worker_mode");
+    if (!(application.id.empty() ? valid_worker_mode(result.mode) : valid_artifact_label(result.mode))) throw std::runtime_error("manifest_unknown_worker_mode");
     return result;
 }
 
 struct CandidateStager::Impl {
     mutable std::mutex mutex;
     std::condition_variable cv;
-    std::deque<Sample> queue;
+    std::deque<ServiceSample> queue;
     std::unique_ptr<WorkerProcess> worker;
-    std::optional<Estimate> previous;
+    std::optional<ServiceEstimate> previous;
+    PositionResidualMonitor replay_monitor;
     StagingStatus state;
     StoredArtifact artifact;
     bool stopping = false, busy = true, transferred = false;
     std::uint64_t enqueued = 0;
     std::thread thread;
 
-    void run(const std::string& path, const std::vector<Sample>& history, const Contract& contract,
+    void run(const std::string& path, const std::vector<ServiceSample>& history, const Contract& contract,
              WorkerLaunch launch, unsigned generation, const DeploymentState* store) {
         std::string object;
         try {
             const auto start = monotonic_ns();
-            const auto manifest = read_manifest(path);
+            const auto manifest = read_manifest(path, contract.application);
             if (history.size() < manifest.replay_samples) throw std::runtime_error("insufficient_replay_history");
             StoredArtifact prepared{{generation, manifest.artifact, "generation-" + std::to_string(generation)},
-                                    manifest.executable, manifest.mode, {}, manifest.fault_after, launch};
+                                    manifest.executable, manifest.mode, {}, manifest.fault_after, launch, contract.application.stamp()};
             if (store) {
                 prepared = store->pin(std::move(prepared));
                 object = prepared.identity.object;
@@ -137,7 +141,7 @@ struct CandidateStager::Impl {
                 if (stopping) throw std::runtime_error("state_preparation_cancelled");
             }
             auto started = std::make_unique<WorkerProcess>(prepared.executable, prepared.mode,
-                                                           prepared.fault_after, prepared.launch);
+                                                           prepared.fault_after, prepared.launch, contract.application.peer());
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 state.pid = started->pid(); state.artifact = manifest.artifact;
@@ -150,7 +154,7 @@ struct CandidateStager::Impl {
             }
             PositionResidualMonitor residual;
             for (;;) {
-                Sample sample;
+                ServiceSample sample;
                 {
                     std::unique_lock<std::mutex> lock(mutex);
                     cv.wait(lock, [&] { return stopping || !queue.empty(); });
@@ -170,7 +174,7 @@ struct CandidateStager::Impl {
                     throw std::runtime_error("replay_measurement_residual_exceeded");
                 {
                     std::lock_guard<std::mutex> lock(mutex);
-                    previous = observation.estimate; ++state.replayed;
+                    previous = observation.estimate; replay_monitor = residual; ++state.replayed;
                     state.through_sequence = sample.sequence; busy = false;
                 }
             }
@@ -191,7 +195,7 @@ struct CandidateStager::Impl {
         state.done = true;
     }
 };
-CandidateStager::CandidateStager(std::string manifest, std::vector<Sample> history, Contract contract,
+CandidateStager::CandidateStager(std::string manifest, std::vector<ServiceSample> history, Contract contract,
                                  WorkerLaunch launch, unsigned generation, const DeploymentState* store)
     : impl_(std::make_unique<Impl>()) {
     if (!history.empty()) impl_->enqueued = history.back().sequence;
@@ -203,7 +207,7 @@ CandidateStager::~CandidateStager() {
     cancel();
     if (impl_->thread.joinable()) impl_->thread.join();
 }
-void CandidateStager::enqueue(const Sample& sample) {
+void CandidateStager::enqueue(const ServiceSample& sample) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (impl_->stopping) return;
     if (sample.sequence != impl_->enqueued + 1 || impl_->queue.size() >= history_capacity) {
@@ -225,6 +229,6 @@ PreparedCandidate CandidateStager::take_if_ready(std::uint64_t through_sequence)
         impl_->state.through_sequence != through_sequence) return {};
     impl_->transferred = true;
     impl_->stopping = true; impl_->cv.notify_one();
-    return {std::move(impl_->worker), *impl_->previous, std::move(impl_->artifact)};
+    return {std::move(impl_->worker), *impl_->previous, std::move(impl_->artifact), impl_->replay_monitor};
 }
 } // namespace shadow

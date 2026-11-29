@@ -19,6 +19,10 @@ const pretty = value => String(value || "").replaceAll("_", " ");
 function requestDraw() {
   if (!redrawPending) { redrawPending = true; requestAnimationFrame(() => { redrawPending = false; draw(); }); }
 }
+const scalarRecording = () => records[0]?.schema === 3 && records[0].application === "scalar-v1";
+const chartUnit = () => scalarRecording() ? records[0].unit : "m";
+const selectedValue = row => scalarRecording() ? row.output?.value ?? null : row.output;
+const candidateValue = row => (scalarRecording() ? row.candidate?.value : row.candidate?.position) ?? null;
 const formatMetric = (value, unit) => Number.isFinite(value) ? `${value.toFixed(2)} ${unit}` : "—";
 function showContinuity(latest, summary) {
   const hasSummary = Number.isFinite(summary?.requested_inputs);
@@ -46,6 +50,7 @@ function reset() {
   showContinuity(); labelOutputs();
   $("events").replaceChildren(); $("error").hidden = true; $("empty").hidden = false;
   $("reference-label").textContent = "Reference";
+  $("chart").setAttribute("aria-label", "Position in meters over time");
   $("backend").textContent = "Waiting for run metadata";
   $("phase").textContent = "Starting"; $("phase").className = "phase";
   $("owner").textContent = "—"; $("outputs").textContent = "0"; $("missing").textContent = "0";
@@ -83,7 +88,9 @@ function showDeliveryFailure(row) {
     event: row.authority_event || "output_stopped", reason: row.output_delivery_error});
   deliveryFailureShown = true;
 }
-function inputSourceLabel(source) {
+function inputSourceLabel(meta) {
+  const source = meta.input_source;
+  if (meta.schema === 3 && meta.application === "scalar-v1") return ` · ${pretty(meta.quantity)} (${meta.unit})`;
   if (source === "sensor-trace-mm") return " · sensor trace";
   if (source === "live-range-mm") return " · live range";
   return "";
@@ -95,9 +102,14 @@ function accept(row, replay = false, board = null) {
       row.message?.includes(terminal.output_delivery_error)) return;
   records.push(row);
   if (row.type === "meta") {
-    if (![1, 2].includes(row.schema) || !["host-posix-pipes", "qnx-native-ipc"].includes(row.backend)) throw new Error("Unsupported recording schema or backend");
+    const identifier = value => typeof value === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(value);
+    const scalar = replay && row.schema === 3 && row.application === "scalar-v1" &&
+      [row.contract_id, row.quantity, row.unit].every(identifier);
+    if ((!scalar && ![1, 2].includes(row.schema)) ||
+        !["host-posix-pipes", "qnx-native-ipc"].includes(row.backend)) throw new Error("Unsupported recording schema or backend");
+    if (scalar) $("chart").setAttribute("aria-label", `${pretty(row.quantity)} in ${row.unit} over time`);
     $("backend").textContent = `${board ? board.source : replay ? "Recorded" : "Live"} ${row.backend === "qnx-native-ipc" ? "QNX native IPC" : "host POSIX process run"} · baseline PID ${row.baseline_pid} · ${row.candidate_pid > 0 ? `candidate PID ${row.candidate_pid}` : "candidate not attached"}`;
-    const sourceLabel = inputSourceLabel(row.input_source);
+    const sourceLabel = inputSourceLabel(row);
     if (sourceLabel) {
       $("reference-label").textContent = "Sensor input";
       $("backend").textContent += sourceLabel;
@@ -107,6 +119,9 @@ function accept(row, replay = false, board = null) {
     $("probation").textContent = `${row.probation_samples} samples`;
   } else if (row.type === "sample") {
     if (!Number.isFinite(row.sequence) || !Number.isFinite(row.time_s) || (row.truth !== null && !Number.isFinite(row.truth))) throw new Error("Invalid sample record");
+    if (scalarRecording() && (!Number.isFinite(row.input) || row.truth !== null ||
+        (row.output !== null && (!Number.isFinite(row.output?.value) || !Number.isFinite(row.output?.rate_per_s)))))
+      throw new Error("Invalid scalar sample record");
     if (samples.length && row.sequence <= samples[samples.length - 1].sequence) throw new Error("Recording sequences must increase");
     samples.push(row); $("empty").hidden = true;
     showContinuity(row);
@@ -125,7 +140,7 @@ function accept(row, replay = false, board = null) {
     addEvent(row);
     if (row.candidate_pid > 0) {
       const meta = records[0];
-      $("backend").textContent = `${board ? board.source : replay ? "Recorded" : "Live"} ${meta.backend === "qnx-native-ipc" ? "QNX native IPC" : "host POSIX process run"} · baseline PID ${meta.baseline_pid} · candidate PID ${row.candidate_pid} · generation ${row.generation}${inputSourceLabel(meta.input_source)}`;
+      $("backend").textContent = `${board ? board.source : replay ? "Recorded" : "Live"} ${meta.backend === "qnx-native-ipc" ? "QNX native IPC" : "host POSIX process run"} · baseline PID ${meta.baseline_pid} · candidate PID ${row.candidate_pid} · generation ${row.generation}${inputSourceLabel(meta)}`;
     }
   } else if (row.type === "summary") {
     const latest = samples[samples.length - 1];
@@ -134,7 +149,7 @@ function accept(row, replay = false, board = null) {
     else if (row.input_error) {
       showAuthority("failed", "none");
       addEvent({type: "deployment", after_sequence: row.samples,
-        event: "live_range_input_stopped", reason: row.input_error});
+        event: scalarRecording() ? "application_input_stopped" : "live_range_input_stopped", reason: row.input_error});
     } else if (row.phase && (row.authority_source || row.phase === "failed" || latest?.sequence !== row.samples)) {
       const pair = roles[row.phase];
       const owner = pair?.[0] === "Active" ? "baseline" : pair?.[1] === "Active" ? "candidate" : "none";
@@ -231,9 +246,16 @@ function draw() {
   const ctx = canvas.getContext("2d"); ctx.scale(scale, scale);
   const w = box.width, h = box.height, left = 50, top = 24, right = w - 20, bottom = h - 35;
   const shown = samples.slice(-240);
-  let lo = shown.length ? Math.min(...shown.map(r => r.truth ?? r.input)) - 0.4 : 9.5;
-  let hi = shown.length ? Math.max(...shown.map(r => r.truth ?? r.input)) + 0.4 : 11.5;
-  if (hi - lo < 1) { lo -= .3; hi += .3; }
+  const scalar = scalarRecording();
+  const values = scalar ? shown.flatMap(row => [row.input, candidateValue(row), selectedValue(row)]).filter(Number.isFinite) : [];
+  let lo = scalar ? Math.min(...values, ...(values.length ? [] : [0])) :
+    shown.length ? Math.min(...shown.map(r => r.truth ?? r.input)) - 0.4 : 9.5;
+  let hi = scalar ? Math.max(...values, ...(values.length ? [] : [1])) :
+    shown.length ? Math.max(...shown.map(r => r.truth ?? r.input)) + 0.4 : 11.5;
+  if (scalar) {
+    const margin = Math.max((hi - lo) * .1, 1e-6);
+    lo -= margin; hi += margin;
+  } else if (hi - lo < 1) { lo -= .3; hi += .3; }
   const t0 = shown[0]?.time_s || 0, t1 = Math.max(t0 + .5, shown[shown.length - 1]?.time_s || 4);
   const x = t => left + (t - t0) / (t1 - t0) * (right - left), y = v => bottom - (v - lo) / (hi - lo) * (bottom - top);
   ctx.font = "11px Arial"; ctx.fillStyle = "#526b7e"; ctx.strokeStyle = "#e2ebf1"; ctx.lineWidth = 1;
@@ -242,7 +264,7 @@ function draw() {
     ctx.fillText(v.toFixed(1), 12, py + 4);
     const t = t0 + (t1 - t0) * i / 4; ctx.fillText(`${t.toFixed(1)}s`, x(t) - 10, h - 12);
   }
-  ctx.fillText("m", 14, 15);
+  ctx.fillText(chartUnit(), 14, 15);
   function line(get, color, width, dash) {
     ctx.strokeStyle = color; ctx.lineWidth = width; ctx.setLineDash(dash); ctx.beginPath(); let connected = false, previousSequence = null;
     for (const row of shown) {
@@ -254,8 +276,8 @@ function draw() {
     ctx.stroke(); ctx.setLineDash([]);
   }
   line(r => r.truth ?? r.input, "#91a1ad", 1.5, []);
-  line(r => r.candidate?.position ?? null, "#b96913", 2, [5, 4]);
-  line(r => r.output, "#176b89", 2.5, []);
+  line(candidateValue, "#b96913", 2, [5, 4]);
+  line(selectedValue, "#176b89", 2.5, []);
   for (const row of shown.filter(r => r.event || r.output_delivery_error)) {
     const px = x(row.time_s); ctx.strokeStyle = "#a8bdca"; ctx.setLineDash([2, 4]); ctx.beginPath(); ctx.moveTo(px, top); ctx.lineTo(px, bottom); ctx.stroke(); ctx.setLineDash([]);
   }

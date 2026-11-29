@@ -1,0 +1,98 @@
+# Integrate a QNX application
+
+ShadowDeploy accepts a same-host stream of acquisitions and runs the current and staged workers as separate processes. The broker checks sequence and time, replays bounded history, applies the application's acceptance rules, and owns the authority pipe throughout qualification, promotion, probation, rollback, and commit.
+
+- Use a **scalar profile** for one numeric measurement and one estimated value and rate per acquisition. Set the contract, unit, and tolerances in the profile. The supplied scalar workers can run any such profile without code changes.
+- Use a **native application adapter** for application-defined messages or acceptance rules. Link a small trusted C or C++ adapter into a broker target and use the public worker and producer helpers. The interlock example uses two independent contact bytes and returns an enumerated byte.
+
+Existing range configurations, commands, and protocol-2 workers continue to use the range demonstration.
+
+## Run the examples
+
+Build on a POSIX host and run the end-to-end examples. The runner consumes the dedicated authority pipe and checks its output.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake --build build --parallel 2
+python3 examples/run_application.py temperature --build-dir build --recording /tmp/temperature.jsonl
+python3 examples/run_application.py interlock --build-dir build
+```
+
+The temperature producer emits readings around 22 degC. The candidate smooths the input and commits after replay and fresh qualification. The interlock runner checks all four combinations of the two contacts and injects an invalid candidate enum during probation. The broker returns to the previous worker and continues publishing the expected bytes.
+
+To view the saved temperature telemetry, start `python3 tools/serve.py`, open the Workbench, and load `/tmp/temperature.jsonl` as a recording. Its value chart uses `degC`. Interlock payloads remain in the JSON Lines records for the application to decode.
+
+The same workers, broker and producer cross-build for QNX. On a local QNX target, copy the relevant binaries and manifest into one directory, including `shadow-example-producer` and `shadow-receive-authority`, and copy `examples/run_application.sh` and its selected `PROFILE/profile.conf` with the same relative layout. Run one of the following commands from that example directory.
+
+```sh
+sh run_application.sh temperature /path/to/bin /data/temperature-results
+sh run_application.sh interlock /path/to/bin /data/interlock-results
+```
+
+The shell runner needs no Python or board-specific driver. It starts a continuous run, supplies the local producer, stages after four acquisitions, and saves `telemetry.jsonl` plus timestamp-prefixed `authority.receipts`. Choose a new output directory on a writable filesystem that supports local AF_UNIX sockets, for example a QNX6 volume. The QNX process must have local `io-sock` available. The runner creates a private runtime directory inside the output directory and checks its socket path length. The default QNX `/tmp` may be backed by `/dev/shmem`, which cannot be used for the control socket.
+
+Copy the two files to a host and check the independent receipts. The verifier matches the original payload or scalar estimate, artifact generation, sequence, and broker deadline.
+
+```sh
+python3 tools/verify_output_receipts.py temperature-results/telemetry.jsonl \
+    temperature-results/authority.receipts
+```
+
+These fixtures use an 80 ms period and 60 ms deadline. Measure the deployed application and choose limits on the target where it will run.
+
+## Scalar profiles
+
+Copy [the temperature profile](../examples/temperature/profile.conf) and set:
+
+| Setting | Meaning |
+| --- | --- |
+| `application=scalar-v1` | Selects the scalar wire and policy. |
+| `contract_id`, `quantity`, `unit` | Identifiers for the message contract, measured quantity and unit. Rate uses unit per second. |
+| `minimum_value`, `maximum_value` | Inclusive bounds on measurements and estimated values. |
+| `maximum_rate_per_s`, `maximum_step` | Maximum absolute estimated rate and maximum absolute step between accepted values, including changes of authority. |
+| `rollback_slew_per_s` | Slew used to reserve fallback headroom over the larger of the nominal and observed acquisition intervals. |
+| `residual_allowance`, `residual_excess_samples` | Maximum absolute error against the measurement and consecutive violations needed to reject the worker. |
+
+Use ASCII letters, digits, underscores, hyphens and periods in identifiers. Contract IDs have a 48-character limit. Quantity names, unit names, artifact labels and profile arguments have a 64-character limit. All limits are expressed in the configured unit or unit per second. Keep the same contract ID for compatible message semantics. Use a new ID when the representation or interpretation changes.
+
+Pass a dedicated read pipe above descriptor 2 as `--application-fd`. The producer emits one line per acquisition in a single write. For example, `scalar enclosure-temp-v1 12 1234567890 22.75` followed by a newline carries the application ID, sequence, local `CLOCK_MONOTONIC` acquisition time in nanoseconds, and measured value. Start sequence at 1 for each broker run. Preserve the actual acquisition timestamp when forwarding data. The broker gives the producer one second to supply the first record and thereafter waits up to one configured period for each new record. It applies the same IPC freshness budget to every acquisition.
+
+The incumbent uses `--worker /path/to/shadow-scalar-worker`. In rolling mode, start the broker with `--control-socket` and an independent authority pipe as `--output-fd`. Submit an absolute manifest path to `shadowctl --socket SOCKET deploy MANIFEST --wait` while the producer and consumer are running. An unattended example can use `--candidate-manifest` and `--stage-at` instead.
+
+Use the generated `temperature.manifest` as a template. Format 2 declares `protocol=3`, the same native OS and architecture as the broker, and `contract=ID:QUANTITY:UNIT`. Both peers must agree on protocol version, contract ID and payload sizes during startup. Deployments with durable state also check the identity on restart. The scalar workers use the same-ABI binary64 representation for a value and an estimated rate.
+
+## Native adapter
+
+1. Create a header with the two application payload layouts and versioned contract ID. Payloads must be 1 to 64 bytes each. Use deterministic byte layouts so the producer, workers and adapter interpret the data identically. [Interlock layout](../examples/interlock/interlock.h)
+2. Implement `shadow_linked_application()` with the descriptor and callbacks declared in the public C header. Build with `cmake -S . -B build -DSHADOW_NATIVE_ADAPTER_SOURCE=/absolute/path/adapter.c` and run the resulting `shadow-application` broker. Configure `application=native-v1` and its `contract_id`. The callbacks validate a current input, validate a current proposal against input and previous output from that worker, permit a change of authority, and decide whether the two current outputs provide sufficient fallback protection. The interlock adapter checks a discrete reference, requires the two current outputs to agree during probation, and permits closure at handoff only if the previous authority was already closed. Callbacks execute inside the broker. Keep them pure and bounded, and measure their execution within the target's decision budget. [ABI](../include/shadow/application.h), [interlock adapter](../examples/interlock/adapter.c)
+3. In the producer, call `shadow_application_write()` with the local acquisition timestamp and original bytes. In each worker, call `shadow_application_worker()` with the contract ID, sizes and a callback that fills the output bytes. Link `shadow_application_wire` and its thread dependency. Host workers use POSIX pipes, and QNX workers use native messages for requests and replies. The worker receives `MODE FAULT_AFTER CONTRACT_ID`; format-2 manifest `mode` is an application-defined token and `fault_after` is an unsigned worker argument used by the examples. The initial worker receives `baseline 0 CONTRACT_ID`. Workers should declare their own compatible contract. The broker stages using a manifest with `contract=ID`. [Example producer](../examples/application_producer.cpp), [interlock worker](../examples/interlock/worker.cpp)
+
+The v3 message envelope carries the original sequence, acquisition timestamp, payload size and bytes. The native authority record is schema 2 JSON Lines with run ID, sequence, source, deadline, artifact label and generation, contract ID, and `payload_hex`. Decode the hex to recover exactly the selected bytes. A scalar authority record instead contains `unit`, `value`, and `rate_per_s`. Only the broker holds the authority writer. Apply a deadline-aware consumer and size its read path for the configured cadence.
+
+Host runs verify lifecycle behavior and byte identity. QNX cross-building verifies the target executables and ABI layout. Run the examples on the intended target to validate its IPC, local producer and authority consumer timing.
+
+
+### Build from an application-owned CMake project
+
+Keep the adapter and worker in the application's repository. For example, this CMake configuration links a C adapter into the broker and builds a C worker containing a `main` that calls `shadow_application_worker()`.
+
+```cmake
+cmake_minimum_required(VERSION 3.20)
+project(my_service LANGUAGES C CXX)
+
+set(SHADOW_NATIVE_ADAPTER_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/adapter.c"
+    CACHE FILEPATH "Application adapter")
+add_subdirectory("${SHADOWDEPLOY_SOURCE}" shadowdeploy)
+
+add_executable(my-worker worker.c)
+target_link_libraries(my-worker PRIVATE shadow_application_wire)
+```
+
+Set `SHADOWDEPLOY_SOURCE` to a local ShadowDeploy checkout. For a target build, source your licensed QNX SDP environment and pass the matching ShadowDeploy toolchain file to CMake. Use a fresh CMake build directory for each architecture.
+
+```sh
+cmake -S . -B build -DSHADOWDEPLOY_SOURCE=/path/to/ShadowDeploy -DBUILD_TESTING=OFF
+cmake --build build --target shadow-application my-worker shadowctl
+```
+
+Start `build/shadowdeploy/shadow-application` with the matching native profile, your incumbent `build/my-worker`, and the producer, authority and control endpoints. Copy `interlock.manifest` to your deployment directory and set its contract, artifact, OS, architecture and candidate executable for your project. Keep the broker, any staged worker and the producer on the same ABI. Use distinct artifact labels for operator-visible releases.

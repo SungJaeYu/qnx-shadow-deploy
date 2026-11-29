@@ -5,7 +5,8 @@
 namespace shadow {
 class LiveRangeInput {
 public:
-    explicit LiveRangeInput(int fd);
+    explicit LiveRangeInput(int fd, const char* option = "--live-range-fd");
+    int fd() const { return fd_; }
     ~LiveRangeInput();
     LiveRangeInput(const LiveRangeInput&) = delete;
     LiveRangeInput& operator=(const LiveRangeInput&) = delete;

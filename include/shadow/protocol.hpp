@@ -1,8 +1,11 @@
 #pragma once
+#include "shadow/application.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
+#include <string>
+#include <limits>
 
 namespace shadow {
 constexpr std::uint32_t magic = 0x53484457;
@@ -45,8 +48,8 @@ struct Hello {
     std::int32_t channel = -1;
     std::uint32_t reserved = 0;
 };
-inline bool valid_header(const Header& h, Kind kind) {
-    return h.signature == magic && h.version == protocol_version && h.kind == kind;
+inline bool valid_header(const Header& h, Kind kind, std::uint16_t version = protocol_version) {
+    return h.signature == magic && h.version == version && h.kind == kind;
 }
 inline bool valid_estimate_reply(const EstimateReply& reply) {
     return valid_header(reply.estimate.header, Kind::estimate) && reply.footer == estimate_reply_footer;
@@ -62,11 +65,58 @@ static_assert(sizeof(Header) == 8 && sizeof(Sample) == 32);
 static_assert(sizeof(Estimate) == 40 && sizeof(Hello) == 16);
 static_assert(std::is_trivially_copyable<Sample>::value);
 static_assert(std::is_trivially_copyable<Estimate>::value);
+inline constexpr std::uint16_t application_protocol_version = 3;
+using Payload = std::array<std::uint8_t, SHADOW_APPLICATION_PAYLOAD_CAPACITY>;
+struct ApplicationSample {
+    Header header{magic, application_protocol_version, Kind::sample};
+    std::uint64_t sequence = 0, acquired_ns = 0;
+    std::uint32_t size = 0, reserved = 0;
+    Payload payload{};
+};
+struct ApplicationReply {
+    ApplicationSample output;
+    std::array<unsigned char, 8> footer{};
+};
+struct NativeApplicationReply {
+    ApplicationReply reply;
+    std::array<unsigned char, 8> guard{};
+};
+struct ApplicationPeer {
+    std::string id;
+    std::uint32_t input_size = 0, output_size = 0;
+};
+struct ApplicationHello {
+    std::array<char, SHADOW_APPLICATION_ID_CAPACITY + 1> id{};
+    std::array<std::uint8_t, 3> reserved{};
+    std::uint32_t input_size = 0, output_size = 0;
+};
+static_assert(sizeof(ApplicationSample) == 96 && offsetof(ApplicationSample, payload) == 32);
+static_assert(sizeof(ApplicationReply) == 104 && sizeof(NativeApplicationReply) == 112);
+static_assert(sizeof(ApplicationHello) == 60);
+struct ApplicationInputRecord {
+    ApplicationHello application{};
+    std::uint32_t reserved = 0;
+    ApplicationSample message{};
+};
+static_assert(offsetof(ApplicationInputRecord, message) == 64 && sizeof(ApplicationInputRecord) == 160);
+
+struct ServiceSample : Sample {
+    ServiceSample() = default;
+    ServiceSample(const Sample& sample) : Sample(sample) {}
+    Payload payload{};
+};
+struct ServiceEstimate : Estimate {
+    ServiceEstimate() = default;
+    ServiceEstimate(const Estimate& estimate) : Estimate(estimate) {}
+    Payload payload{};
+};
+struct ScalarOutput { double value, rate_per_s; };
+static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559 && sizeof(ScalarOutput) == 16);
 // Local IPC only: both peers use the same architecture, ABI and protocol version.
 enum class TransportStatus { ok, timeout, disconnected, protocol_error, unavailable };
 struct Observation {
     TransportStatus status = TransportStatus::unavailable;
-    Estimate estimate{};
+    ServiceEstimate estimate{};
     std::uint64_t completed_ns = 0;
 };
 } // namespace shadow

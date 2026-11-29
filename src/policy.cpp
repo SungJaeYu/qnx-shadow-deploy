@@ -1,6 +1,7 @@
 #include "shadow/policy.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <stdexcept>
 
 namespace shadow {
@@ -11,15 +12,44 @@ double motion_allowance_m(std::uint64_t interval_ns) {
     return demo_motion_bound_mps * (interval_ns / 1e9);
 }
 
-bool has_rollback_margin(const Estimate& baseline, const Estimate& candidate,
+template<class T>
+T decode(const Payload& payload) {
+    T value{};
+    std::memcpy(&value, payload.data(), sizeof(value));
+    return value;
+}
+
+bool allows_switch(const ServiceSample& sample, const ServiceEstimate& previous,
+                   const ServiceEstimate& proposed, const Contract& contract) {
+    const auto& app = contract.application;
+    if (app.native) return app.native->allow_switch(sample.payload.data(), previous.payload.data(), proposed.payload.data());
+    if (app.scalar()) return std::abs(decode<ScalarOutput>(proposed.payload).value -
+                                     decode<ScalarOutput>(previous.payload).value) <= app.max_step;
+    return std::abs(proposed.position_m - previous.position_m) <= contract.max_step_m;
+}
+
+bool has_rollback_margin(const ServiceSample& sample, const ServiceEstimate& baseline, const ServiceEstimate& candidate,
                          std::uint64_t interval_ns, const Contract& contract) {
+    const auto& app = contract.application;
+    if (app.native) return app.native->allow_fallback(sample.payload.data(), candidate.payload.data(), baseline.payload.data());
+    if (app.scalar()) return std::abs(decode<ScalarOutput>(candidate.payload).value -
+                                     decode<ScalarOutput>(baseline.payload).value) +
+        app.rollback_slew * (interval_ns / 1e9) <= app.max_step;
     return std::abs(candidate.position_m - baseline.position_m) + motion_allowance_m(interval_ns)
         <= contract.max_step_m;
 }
 } // namespace
 
-bool PositionResidualMonitor::accepts(const Sample& sample, const Estimate& estimate,
+bool PositionResidualMonitor::accepts(const ServiceSample& sample, const ServiceEstimate& estimate,
                                       std::uint64_t interval_ns, const Contract& contract) {
+    const auto& app = contract.application;
+    if (app.native) return true;
+    if (app.scalar()) {
+        const auto value = decode<ScalarOutput>(estimate.payload).value;
+        if (std::abs(value - decode<double>(sample.payload)) <= app.residual) consecutive_excesses_ = 0;
+        else if (consecutive_excesses_ < contract.residual_excess_samples) ++consecutive_excesses_;
+        return consecutive_excesses_ < contract.residual_excess_samples;
+    }
     double limit_m = contract.residual_allowance_m;
     // Alpha 0.25 is the slowest supported demo filter. The allowance decays
     // like that filter after a long acquisition interval.
@@ -89,11 +119,13 @@ void Supervisor::adopt_committed() {
     if (phase_ != Phase::committed) throw std::logic_error("Candidate is not committed");
     last_baseline_ = std::move(last_candidate_);
     baseline_residual_ = std::move(candidate_residual_);
+    last_source_ = Source::baseline;
     phase_ = Phase::idle;
 }
-void Supervisor::begin_shadowing(const Estimate& last_replayed) {
+void Supervisor::begin_shadowing(const ServiceEstimate& last_replayed, const PositionResidualMonitor& replay_monitor) {
     if (phase_ != Phase::warming) throw std::logic_error("Candidate is not warming");
     phase_ = Phase::shadowing; last_candidate_ = last_replayed;
+    if (contract_.application.scalar()) candidate_residual_ = replay_monitor;
     pending_event_ = "candidate_ready"; pending_reason_ = "replay_caught_up";
 }
 void Supervisor::reject_staging(const std::string& reason) {
@@ -106,8 +138,20 @@ bool Supervisor::request_cancel() {
         phase_ != Phase::finalizing) return false;
     cancel_requested_ = true; return true;
 }
-std::string check_observation(const Sample& s, const Observation& o,
-                              const std::optional<Estimate>& previous, const Contract& contract,
+bool accepts_input(const ServiceSample& sample, const Contract& contract) {
+    const auto& app = contract.application;
+    const auto version = app.id.empty() ? protocol_version : application_protocol_version;
+    if (!valid_header(sample.header, Kind::sample, version)) return false;
+    if (app.native) return app.native->accept_input(sample.payload.data());
+    if (app.scalar()) {
+        const auto value = decode<double>(sample.payload);
+        return std::isfinite(value) && value >= app.minimum && value <= app.maximum;
+    }
+    return std::isfinite(sample.position_m);
+}
+
+std::string check_observation(const ServiceSample& s, const Observation& o,
+                              const std::optional<ServiceEstimate>& previous, const Contract& contract,
                               std::uint64_t receipt_origin_ns) {
     switch (o.status) {
     case TransportStatus::timeout: return "deadline_exceeded";
@@ -117,10 +161,25 @@ std::string check_observation(const Sample& s, const Observation& o,
     case TransportStatus::ok: break;
     }
     const auto& e = o.estimate;
-    if (!valid_header(e.header, Kind::estimate)) return "protocol_mismatch";
+    const auto& app = contract.application;
+    const auto version = app.id.empty() ? protocol_version : application_protocol_version;
+    if (!valid_header(e.header, Kind::estimate, version)) return "protocol_mismatch";
     if (e.sequence != s.sequence || e.acquired_ns != s.acquired_ns) return "stale_or_mismatched_output";
     if (o.completed_ns < receipt_origin_ns || o.completed_ns - receipt_origin_ns > contract.deadline_ns)
         return "deadline_exceeded";
+    if (app.native) {
+        return app.native->accept_output(s.payload.data(), e.payload.data(),
+                                         previous ? previous->payload.data() : nullptr)
+            ? "ok" : "application_output_rejected";
+    }
+    if (app.scalar()) {
+        const auto output = decode<ScalarOutput>(e.payload);
+        if (!std::isfinite(output.value) || !std::isfinite(output.rate_per_s)) return "non_finite_output";
+        if (output.value < app.minimum || output.value > app.maximum) return "value_out_of_range";
+        if (std::abs(output.rate_per_s) > app.max_rate) return "rate_out_of_range";
+        if (previous && !allows_switch(s, *previous, e, contract)) return "value_step_exceeded";
+        return "ok";
+    }
     if (!std::isfinite(e.position_m) || !std::isfinite(e.velocity_mps)) return "non_finite_output";
     if (std::abs(e.position_m) > contract.max_position_m) return "position_out_of_range";
     if (std::abs(e.velocity_mps) > contract.max_velocity_mps) return "velocity_out_of_range";
@@ -128,7 +187,7 @@ std::string check_observation(const Sample& s, const Observation& o,
         return "position_step_exceeded";
     return "ok";
 }
-Decision Supervisor::step(const Sample& s, const Observation& b, const Observation& c, bool candidate_pending,
+Decision Supervisor::step(const ServiceSample& s, const Observation& b, const Observation& c, bool candidate_pending,
                           DurableCommit commit, const char* persistence_reason) {
     Decision d;
     d.event = std::move(pending_event_); pending_event_.clear();
@@ -139,7 +198,7 @@ Decision Supervisor::step(const Sample& s, const Observation& b, const Observati
         d.event = "output_stopped"; d.reason = why;
     };
     if (phase_ == Phase::failed) return finish();
-    if (!valid_header(s.header, Kind::sample) || !std::isfinite(s.position_m) ||
+    if (!accepts_input(s, contract_) ||
         s.sequence <= last_sequence_ || s.acquired_ns <= last_acquired_ns_) {
         fail("invalid_or_non_monotonic_input"); return finish();
     }
@@ -174,9 +233,9 @@ Decision Supervisor::step(const Sample& s, const Observation& b, const Observati
             phase_ = Phase::rejected; d.event = "candidate_rejected"; d.reason = d.candidate_check;
         } else if (qualified_ >= contract_.qualification_samples) {
             // Qualified on the previous sample. Switch only at this sample boundary.
-            if (last_output_ && std::abs(c.estimate.position_m - last_output_->position_m) > contract_.max_step_m) {
+            if (last_output_ && !allows_switch(s, *last_output_, c.estimate, contract_)) {
                 phase_ = Phase::rejected; d.event = "candidate_rejected"; d.reason = "switch_discontinuity";
-            } else if (!has_rollback_margin(b.estimate, c.estimate, sample_interval_ns, contract_)) {
+            } else if (!has_rollback_margin(s, b.estimate, c.estimate, sample_interval_ns, contract_)) {
                 phase_ = Phase::rejected; d.event = "candidate_rejected"; d.reason = "rollback_margin_exceeded";
             } else {
                 phase_ = Phase::probation; d.event = "candidate_promoted"; d.reason = "qualification_passed";
@@ -190,7 +249,7 @@ Decision Supervisor::step(const Sample& s, const Observation& b, const Observati
         fail(persistence_reason ? persistence_reason : "durable_commit_indeterminate"); return finish();
     }
     if (finalizing && (commit == DurableCommit::authorized || commit == DurableCommit::confirmed) &&
-        (!candidate_ok || !baseline_ok || !has_rollback_margin(b.estimate, c.estimate, sample_interval_ns, contract_))) {
+        (!candidate_ok || !baseline_ok || !has_rollback_margin(s, b.estimate, c.estimate, sample_interval_ns, contract_))) {
         fail("durable_commit_live_check_failed"); return finish();
     }
     if (phase_ == Phase::probation || finalizing) {
@@ -200,7 +259,7 @@ Decision Supervisor::step(const Sample& s, const Observation& b, const Observati
         } else if (!baseline_ok) {
             // Do not silently claim fallback protection after losing the standby.
             fail("standby_" + d.baseline_check); return finish();
-        } else if (!has_rollback_margin(b.estimate, c.estimate, sample_interval_ns, contract_)) {
+        } else if (!has_rollback_margin(s, b.estimate, c.estimate, sample_interval_ns, contract_)) {
             phase_ = Phase::rolled_back; d.event = "candidate_rolled_back"; d.reason = "rollback_margin_exceeded";
         } else if (finalizing) {
             if (commit == DurableCommit::retryable_failure) {
@@ -227,13 +286,15 @@ Decision Supervisor::step(const Sample& s, const Observation& b, const Observati
         d.source = Source::baseline; d.output = b.estimate;
     }
     // Check continuity across promotion AND rollback, not just within each worker.
-    if (last_output_ && std::abs(d.output->position_m - last_output_->position_m) > contract_.max_step_m) {
+    if (last_output_ && (!contract_.application.native || d.source != last_source_) &&
+        !allows_switch(s, *last_output_, *d.output, contract_)) {
         fail("output_discontinuity"); return finish();
     }
     last_output_ = d.output;
+    last_source_ = d.source;
     return finish();
 }
-bool Supervisor::finish_pending_candidate(const Sample& s, const Observation& c, Decision& d) {
+bool Supervisor::finish_pending_candidate(const ServiceSample& s, const Observation& c, Decision& d) {
     if (phase_ != Phase::shadowing) {
         d.candidate_check = "drained_without_validation";
         return false;
@@ -243,6 +304,8 @@ bool Supervisor::finish_pending_candidate(const Sample& s, const Observation& c,
         d.candidate_check = "measurement_residual_exceeded";
     if (d.candidate_check == "ok") {
         last_candidate_ = c.estimate;
+        if (!contract_.application.id.empty() && qualified_ < contract_.qualification_samples)
+            ++qualified_;
     } else {
         phase_ = Phase::rejected;
         d.phase = phase_;
