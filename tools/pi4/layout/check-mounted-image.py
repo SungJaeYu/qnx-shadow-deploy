@@ -60,12 +60,12 @@ if attached_entities(image) is not None:
 
 with tempfile.TemporaryDirectory(prefix="shadow-pi4-readonly-") as tmp:
     mount = Path(tmp)
-    data = subprocess.check_output([
-        "hdiutil", "attach", "-readonly", "-nomount", "-nobrowse", "-plist",
-        str(image),
-    ])
     disk = None
     try:
+        data = subprocess.check_output([
+            "hdiutil", "attach", "-readonly", "-nomount", "-nobrowse", "-plist",
+            str(image),
+        ])
         entries = plistlib.loads(data)["system-entities"]
         disk = whole_disk(entries)
         if not any(entry.get("dev-entry") == disk and
@@ -87,7 +87,7 @@ with tempfile.TemporaryDirectory(prefix="shadow-pi4-readonly-") as tmp:
             print(f"{data_hash}  {name}")
     finally:
         if disk is None:
-            # Recover ownership through the exact image path when attach returned unusable metadata.
+            # Recover ownership by exact path if attach failed or returned unusable metadata.
             attached = attached_entities(image)
             if attached is not None:
                 disk = whole_disk(attached)
