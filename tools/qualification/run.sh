@@ -6,6 +6,12 @@ if [ "$#" -ne 5 ]; then
     echo "Usage: $0 CASE BIN_DIR NEW_OUTPUT_DIR SOURCE_SHA ENVIRONMENT_FILE" >&2
     exit 2
 fi
+for utility in cat cksum cp dd dirname grep mkdir mkfifo mktemp mv rm rmdir sed sleep uname; do
+    if ! command -v "$utility" >/dev/null 2>&1; then
+        printf 'Missing qualification command: %s. Add it to PATH before starting the collector.\n' "$utility" >&2
+        exit 2
+    fi
+done
 scenario=$1
 bin=$(cd "$2" && pwd -P)
 source_sha=$4

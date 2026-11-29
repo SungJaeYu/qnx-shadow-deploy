@@ -13,7 +13,7 @@ tools/qualification/package.sh BUILD_DIR NEW_KIT_DIR "$build_source_sha" build-d
 
 Use a native kit for the target architecture and OS. QNX binaries need the loader `ldqnx-64.so.2` and the matching SDK runtime libraries. Check dependencies with target `ldd` where available. Verify the kit hash after transfer and keep prior captures. The collector renders executable-absolute manifests on target.
 
-The collector uses a POSIX `sh` and these external commands in `PATH`: `cat`, `cksum`, `cp`, `dd`, `dirname`, `grep`, `mkdir`, `mkfifo`, `mktemp`, `mv`, `rm`, `rmdir`, `sed`, `sleep`, and `uname`. The shell must provide `command`, `kill`, `pwd`, `read`, `test`, `trap`, and `wait`. An installed Toybox binary does not put all its applet names in `PATH`. For example, a Pi collector launch stopped before capture creation when `dirname` was absent.
+The collector uses a POSIX `sh` and these external commands in `PATH`: `cat`, `cksum`, `cp`, `dd`, `dirname`, `grep`, `mkdir`, `mkfifo`, `mktemp`, `mv`, `rm`, `rmdir`, `sed`, `sleep`, and `uname`. The shell must provide `command`, `kill`, `pwd`, `read`, `test`, `trap`, and `wait`. An installed Toybox binary does not put all its applet names in `PATH`. An older Pi collector stopped before capture creation when `dirname` was absent. A later launch was missing `dd` from `PATH` and did not signal the producer to start. The current collector checks all listed commands before creating a capture or launching processes.
 
 ### Minimal QNX images
 

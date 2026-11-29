@@ -197,3 +197,25 @@ with tempfile.TemporaryDirectory() as temp:
     assert table["old"]["decision_overruns"] == table["old"]["write_return_overruns"] == ""
     assert table["late-rejected-write"]["rejected_write_return_overruns"] == "1"
     assert table["missing-rejected-write"]["rejected_write_return_overruns"] == ""
+
+
+with tempfile.TemporaryDirectory() as temp:
+    root = Path(temp)
+    collector = ANALYZER.with_name("run.sh")
+    utilities = "cat cksum cp dd dirname grep mkdir mkfifo mktemp mv rm rmdir sed sleep uname".split()
+    environment = root / "environment.txt"
+    environment.write_text("restricted PATH preflight test\n")
+    for missing in ("dd", "dirname"):
+        path = root / f"path-without-{missing}"
+        path.mkdir()
+        for utility in utilities:
+            if utility != missing:
+                # Check PATH lookup without giving the collector working substitutes.
+                (path / utility).symlink_to(sys.executable)
+        capture = root / f"capture-without-{missing}"
+        result = subprocess.run(
+            ["/bin/sh", str(collector), "range", str(root), str(capture), "a" * 40, str(environment)],
+            env={"PATH": str(path)}, capture_output=True, text=True, timeout=2
+        )
+        assert result.returncode == 2 and not result.stdout and not capture.exists(), result
+        assert f"Missing qualification command: {missing}." in result.stderr, result.stderr
