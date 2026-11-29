@@ -66,15 +66,25 @@ DeploymentControl::DeploymentControl(const std::string& path, bool recover_stale
             throw std::runtime_error("control_socket_lock_unavailable");
         }
         SocketIdentity identity{};
+        const auto matches_recorded_socket = [&]() {
+            return !lstat(path.c_str(), &info) && S_ISSOCK(info.st_mode) &&
+                info.st_uid == geteuid() && identity.device == static_cast<std::uint64_t>(info.st_dev) &&
+                identity.inode == static_cast<std::uint64_t>(info.st_ino);
+        };
         if (pread(lease, &identity, sizeof(identity), 0) == static_cast<ssize_t>(sizeof(identity)) &&
-            !lstat(path.c_str(), &info) && S_ISSOCK(info.st_mode) && info.st_uid == geteuid() &&
-            identity.device == static_cast<std::uint64_t>(info.st_dev) &&
-            identity.inode == static_cast<std::uint64_t>(info.st_ino)) {
+            matches_recorded_socket()) {
             int probe = ::socket(AF_UNIX, SOCK_STREAM, 0);
+            bool stale = false;
             if (probe != -1 && configure_control_fd(probe) &&
-                ::connect(probe, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == -1 &&
-                errno == ECONNREFUSED) ::unlink(path.c_str());
+                ::connect(probe, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == -1) {
+                stale = errno == ECONNREFUSED;
+#ifdef __QNXNTO__
+                // QNX can leave the pathname after forgetting the dead listener.
+                stale = stale || errno == ENOENT;
+#endif
+            }
             close_fd(probe);
+            if (stale && matches_recorded_socket()) ::unlink(path.c_str());
         }
     }
     listener_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
