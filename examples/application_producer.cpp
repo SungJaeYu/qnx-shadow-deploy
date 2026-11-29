@@ -1,47 +1,79 @@
 #include "shadow/application.h"
 #include "shadow/io.hpp"
 #include "interlock/interlock.h"
+#include <cerrno>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
-#include <csignal>
+#include <fcntl.h>
 #include <string_view>
 #include <thread>
 #include <unistd.h>
 
 int main(int argc, char** argv) {
-    if (argc != 5) {
-        std::fprintf(stderr, "Usage: shadow-example-producer temperature|interlock FD SAMPLES PERIOD_MS\n");
+    const bool qualification = argc == 8;
+    if (argc != 5 && !qualification) {
+        std::fputs("Usage: shadow-example-producer PROFILE FD SAMPLES PERIOD_MS\n"
+                   "   or: shadow-example-producer PROFILE INPUT_FIFO SAMPLES PERIOD_MS JOURNAL INVALID_AT READY_FIFO\n",
+                   stderr);
         return 2;
     }
     const std::string_view profile = argv[1];
-    const int fd = std::atoi(argv[2]);
+    const int fd = qualification ? open(argv[2], O_WRONLY) : std::atoi(argv[2]);
     const unsigned samples = std::strtoul(argv[3], nullptr, 10);
     const unsigned period_ms = std::strtoul(argv[4], nullptr, 10);
-    if ((profile != "temperature" && profile != "interlock") || fd < 0 || !samples || !period_ms) return 2;
+    const auto invalid_at = qualification ? std::strtoul(argv[6], nullptr, 10) : 0;
+    if ((profile != "range" && profile != "temperature" && profile != "interlock") ||
+        fd < 0 || !samples || !period_ms) return 2;
+    auto* journal = qualification ? std::fopen(argv[5], "w") : nullptr;
+    if (qualification && !journal) return 2;
+    if (qualification) {
+        const int ready = open(argv[7], O_RDONLY);
+        char marker[6];
+        if (ready < 0 || !shadow::read_exact(ready, marker, sizeof(marker)) ||
+            std::string_view(marker, sizeof(marker)) != "ready\n" || close(ready) == -1) return 2;
+    }
     std::signal(SIGPIPE, SIG_IGN);
     const auto origin = shadow::monotonic_ns();
+    const char* write_error = profile == "interlock" ? "interlock input write" :
+        profile == "temperature" ? "scalar input write" : "range input write";
     for (unsigned i = 1; i <= samples; ++i) {
-        const auto acquired_ns = shadow::monotonic_ns();
-        if (profile == "temperature") {
-            char line[128];
-            const auto size = std::snprintf(line, sizeof(line), "scalar enclosure-temp-v1 %u %llu %.17g\n",
-                i, static_cast<unsigned long long>(acquired_ns), 22.0 + 0.2 * ((acquired_ns - origin) / 1e9));
-            if (size <= 0 || static_cast<std::size_t>(size) >= sizeof(line) ||
-                write(fd, line, size) != size) {
-                std::perror("scalar input write");
-                return 1;
-            }
-        } else {
-            // Keep the interlock open in the handoff window. Exercise every
-            // contact combination before and after it.
-            const unsigned pattern = i >= 5 && i <= 13 ? 2 : i;
-            const uint8_t contacts[]{static_cast<uint8_t>((pattern >> 1) & 1), static_cast<uint8_t>(pattern & 1)};
-            if (shadow_application_write(fd, INTERLOCK_CONTRACT, i, acquired_ns, contacts, sizeof(contacts))) {
-                std::perror("interlock input write");
-                return 1;
-            }
+        const auto planned_ns = origin + (i - 1ULL) * period_ms * 1000000;
+        if (qualification) {
+            // Keep the release grid fixed even when an earlier wake-up slips.
+            for (auto now = shadow::monotonic_ns(); now < planned_ns; now = shadow::monotonic_ns())
+                std::this_thread::sleep_for(std::chrono::nanoseconds(planned_ns - now));
         }
-        if (i < samples) std::this_thread::sleep_for(std::chrono::milliseconds(period_ms));
+        const auto sequence = i == invalid_at ? i + 1 : i;
+        const auto acquired_ns = shadow::monotonic_ns();
+        bool written;
+        if (profile == "interlock") {
+            const unsigned pattern = journal ? ((i - 1) / 10) % 4 : (i >= 5 && i <= 13 ? 2 : i);
+            const uint8_t contacts[]{static_cast<uint8_t>((pattern >> 1) & 1), static_cast<uint8_t>(pattern & 1)};
+            written = !shadow_application_write(fd, INTERLOCK_CONTRACT, sequence, acquired_ns, contacts, sizeof(contacts));
+        } else {
+            char line[128];
+            const auto size = profile == "range"
+                ? std::snprintf(line, sizeof(line), "mm %u %llu 10250\n", sequence,
+                                static_cast<unsigned long long>(acquired_ns))
+                : std::snprintf(line, sizeof(line), "scalar enclosure-temp-v1 %u %llu %.17g\n", sequence,
+                                static_cast<unsigned long long>(acquired_ns),
+                                journal ? 22.0 + 0.01 * (i % 100 <= 50 ? i % 100 : 100 - i % 100)
+                                        : 22.0 + 0.2 * ((acquired_ns - origin) / 1e9));
+            written = size > 0 && static_cast<std::size_t>(size) < sizeof(line) && write(fd, line, size) == size;
+        }
+        const int write_errno = errno;
+        if (journal && (std::fprintf(journal, "%u %u %llu %llu %u\n", i, sequence,
+                                    static_cast<unsigned long long>(planned_ns),
+                                    static_cast<unsigned long long>(acquired_ns), written ? 1U : 0U) < 0 ||
+                        std::fflush(journal) == EOF)) return 2;
+        if (!written) {
+            errno = write_errno;
+            std::perror(write_error);
+            return 1;
+        }
+        if (!qualification && i < samples) std::this_thread::sleep_for(std::chrono::milliseconds(period_ms));
     }
+    return journal && std::fclose(journal) == EOF ? 2 : 0;
 }

@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""Check a qualification capture and print only derived results."""
+import argparse
+import json
+import math
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from verify_output_receipts import assess_receipts, decode_record, read_receipts, validate_authority
+
+
+def latency(values):
+    ordered = sorted(values)
+    indices = len(ordered)
+    return {"matched": indices, **{
+        label: round(ordered[math.ceil(indices * fraction) - 1] / 1_000_000, 6) if indices else None
+        for label, fraction in (("p50_ms", .50), ("p95_ms", .95), ("p99_ms", .99), ("max_ms", 1))
+    }}
+
+
+def records(path, prefix=None):
+    if not path.exists():
+        return []
+    with path.open() as stream:
+        return [decode_record(line) for line in stream if prefix is None or line.startswith(prefix)]
+
+
+def status(path):
+    return int(path.read_text()) if path.exists() else None
+
+
+def identity(record):
+    label = record["output_artifact"]
+    return (label["label"], label["generation"]) if isinstance(label, dict) else (label, record["output_generation"])
+
+
+def scheduled_value(sequence):
+    position = sequence % 100
+    return 22 + .01 * min(position, 100 - position)
+
+
+def correct(record, profile):
+    sequence = record["sequence"]
+    if profile == "range":
+        return math.isclose(record["position_m"], 10.25, abs_tol=1e-9)
+    if profile == "temperature":
+        return (record["unit"] == "degC" and abs(record["value"] - scheduled_value(sequence)) <= .011
+                and abs(record["rate_per_s"]) <= 2)
+    expected = "2a" if ((sequence - 1) // 10) % 4 == 3 else "19"
+    return record["payload_hex"] == expected
+
+
+def analyze(run, profile, period, deadline, requested):
+    deadline_ns = deadline * 1_000_000
+    rows = records(run / "telemetry.jsonl")
+    phases = records(run / "broker.stderr", '{"type":"phase_timing",')
+    receipts_path = run / "authority.receipts"
+    receipts = list(read_receipts(receipts_path)) if receipts_path.exists() else []
+    journal_path = run / "producer.log"
+    journal = {}
+    if journal_path.exists():
+        for line in journal_path.read_text().splitlines():
+            index, wire, planned, acquired, written = map(int, line.split())
+            if index in journal or not 1 <= index <= requested or written not in (0, 1):
+                raise ValueError("invalid producer journal")
+            journal[index] = (wire, planned, acquired, written)
+
+    sample_rows = {row["sequence"]: row for row in rows if row.get("type") == "sample"}
+    meta = rows[0] if rows and rows[0]["type"] == "meta" else {}
+    summary = rows[-1] if rows and rows[-1]["type"] == "summary" else {}
+    issues = []
+    if not meta or any(meta.get(key) != value for key, value in
+                       (("period_ms", period), ("deadline_ms", deadline), ("requested_inputs", requested))):
+        issues.append("missing or inconsistent workload metadata")
+    try:
+        receipt_check = assess_receipts(rows, receipts, phases)
+    except (ValueError, TypeError, KeyError, AttributeError) as error:
+        receipt_check = {"status": "invalid", "reason": str(error)}
+        issues.append("receipt verifier rejected capture")
+    receipt_ns = []
+    received = []
+    ids = {}
+    valid_values = 0
+    for stamp, record in receipts:
+        sequence = record["sequence"]
+        received.append(sequence)
+        if sequence in journal:
+            wire, _, acquired, written = journal[sequence]
+            if wire == sequence and written and record["deadline_ns"] == acquired + deadline_ns and stamp >= acquired:
+                receipt_ns.append(stamp - acquired)
+            else:
+                issues.append(f"receipt acquisition disagrees with producer at sequence {sequence}")
+        else:
+            issues.append(f"receipt without producer acquisition at sequence {sequence}")
+        if meta:
+            try:
+                validate_authority(record, meta, meta.get("application") if meta.get("schema") == 3 else None)
+                if correct(record, profile):
+                    valid_values += 1
+                label, generation = identity(record)
+                ids[sequence] = (label, generation)
+            except (ValueError, TypeError, KeyError, AttributeError):
+                pass
+    if valid_values != len(receipts):
+        issues.append("receipt payload oracle failed")
+    if len(receipt_ns) != len(receipts):
+        issues.append("unmatched producer/receiver timestamps")
+    if len(set(received)) != len(received):
+        issues.append("duplicate receipts")
+    phase_by_sequence = {row["sequence"]: row for row in phases}
+    selection_ns, write_ns, selected_only = [], [], []
+    for sequence, row in phase_by_sequence.items():
+        acquired = row.get("acquired_ns")
+        if sequence not in journal or journal[sequence][2] != acquired:
+            issues.append(f"phase acquisition disagrees with producer at sequence {sequence}")
+            continue
+        if row.get("selected_ns") is not None:
+            selection_ns.append(row["selected_ns"] - acquired)
+        if row.get("authority_write_outcome") in ("accepted", "accepted_late"):
+            write_ns.append(row["authority_write_end_ns"] - acquired)
+        elif sequence in sample_rows and sample_rows[sequence].get("output") is not None:
+            selected_only.append(sequence)
+
+    transitions = [
+        {key: row[key] for key in ("sequence", "event", "reason", "candidate_pid", "baseline_pid", "generation")}
+        for row in sample_rows.values() if row.get("event") in
+        {"candidate_promoted", "candidate_committed", "candidate_rejected", "candidate_rolled_back", "output_stopped"}
+    ]
+    deployments = [
+        {key: row[key] for key in ("event", "after_sequence", "generation", "replayed", "reason")}
+        for row in rows if row.get("type") == "deployment"
+    ]
+    controls = {}
+    for name in ("v2", "v3"):
+        result = records(run / f"{name}.result")
+        if result:
+            controls[name] = {"status": status(run / f"{name}.status"), **result[0]}
+    drops = summary.get("telemetry_records_dropped")
+    if drops is None and (run / "broker.stderr").exists():
+        for line in (run / "broker.stderr").read_text().splitlines():
+            if line.startswith("shadow-demo: telemetry_records_dropped="):
+                drops = int(line.rsplit("=", 1)[1])
+    for sequence, row in sample_rows.items():
+        if sequence not in phase_by_sequence:
+            selection_ns.append(row["decision_offset_ns"] - row["acquired_offset_ns"])
+    result = {
+        "run_id": meta.get("producer_run_id"),
+        "broker_pid": status(run / "broker.pid"),
+        "statuses": {name: status(run / f"{name}.status")
+                     for name in ("broker", "producer", "receiver", "telemetry", "control")},
+        "controls": controls,
+        "transitions": transitions,
+        "deployments": deployments,
+        "ipc_budget_ms": meta.get("ipc_budget_ms"),
+        "input_error": summary.get("input_error"),
+        "input_error_observed": ((run / "broker.stderr").exists() and any(
+            line.startswith("shadow-demo: live_range_sequence expected_sequence=21")
+            for line in (run / "broker.stderr").read_text().splitlines())),
+        "output_delivery_error": summary.get("output_delivery_error"),
+        "incumbent": summary.get("incumbent"),
+        "planned": requested,
+        "producer_acquired": len(journal),
+        "producer_written": sum(row[-1] for row in journal.values()),
+        "producer_unsent": requested - sum(row[-1] for row in journal.values()),
+        "broker_accepted": summary.get("acquired_inputs"),
+        "selected": summary.get("selected_outputs"),
+        "write_accepted": summary.get("delivered_outputs"),
+        "received": len(receipts),
+        "correct_payloads": valid_values,
+        "received_late": sum(item > deadline_ns for item in receipt_ns),
+        "on_time_per_planned": (len(receipt_ns) - sum(item > deadline_ns for item in receipt_ns)) / requested,
+        "on_time_per_received": ((len(receipt_ns) - sum(item > deadline_ns for item in receipt_ns)) / len(receipts)
+                                 if receipts else None),
+        "missing_receipts": requested - len(set(received)),
+        "visible_selected_not_written": selected_only,
+        "visible_samples": len(sample_rows),
+        "missing_sample_telemetry": (summary["acquired_inputs"] - len(sample_rows) if summary else None),
+        "written_without_receipt": (summary["delivered_outputs"] - len(receipts) if summary else None),
+        "selected_without_write": (summary["selected_outputs"] - summary["delivered_outputs"] if summary else None),
+        "phase_records": len(phase_by_sequence),
+        "telemetry_records_dropped": drops,
+        "first_identity": ids.get(1),
+        "last_identity": ids.get(received[-1]) if received else None,
+        "authority_counts": {f"{label}:{generation}": list(ids.values()).count((label, generation))
+                             for label, generation in sorted(set(ids.values()))},
+        "decision_overruns": sum(item > deadline_ns for item in selection_ns),
+        "write_return_overruns": sum(item > deadline_ns for item in write_ns),
+        "receipt_check": receipt_check,
+        "release_jitter": latency(acquired - planned for _, planned, acquired, _ in journal.values()),
+        "acquired_to_decision": latency(selection_ns),
+        "acquired_to_accepted_write_return": latency(write_ns),
+        "acquired_to_independent_receipt": latency(receipt_ns),
+        "inter_receipt_gap": latency(right[0] - left[0] for left, right in zip(receipts, receipts[1:])),
+        "issues": issues,
+    }
+    return result, received, ids
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("capture", type=Path)
+    args = parser.parse_args()
+    directory = args.capture
+    try:
+        source_sha = (directory / "source.sha").read_text().strip()
+        plan = dict(row.split("=", 1) for row in (directory / "plan").read_text().splitlines())
+        scenario, profile = plan["case"], plan["profile"]
+        count, period, deadline = (int(plan[name]) for name in ("samples", "period_ms", "deadline_ms"))
+        live, sequences, ids = analyze(directory / "live", profile, period, deadline, count)
+        restart = None
+        if scenario in ("rolling", "crash-restart") and (directory / "restart").exists():
+            restart, restart_sequences, restart_ids = analyze(directory / "restart", profile, period, deadline, 20)
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        parser.exit(1, f"invalid qualification capture: {error}\n")
+
+    issues = list(live["issues"])
+    broker_status = {"malformed": 5, "reader-loss": 4, "crash-restart": 137}.get(scenario, 0)
+    prefix = {"malformed": 20, "reader-loss": 20, "crash-restart": 80}.get(scenario, count)
+    if sequences != list(range(1, prefix + 1)):
+        issues.append("authority does not match expected sequence prefix")
+    if live["statuses"]["broker"] != broker_status or live["statuses"]["receiver"] != 0:
+        issues.append("unexpected broker or receiver status")
+    if broker_status == 0 and live["statuses"]["producer"] != 0:
+        issues.append("producer failed")
+    if not (directory / "harness-status").exists():
+        issues.append("capture did not finish")
+    control = live["controls"]
+    expected = {
+        "incompatible": ("rejected", "manifest_contract_mismatch", 2),
+        "delay": ("rejected", "deadline_exceeded", 2),
+    }
+    needs_activation = False
+    if scenario in expected:
+        outcome, reason, code = expected[scenario]
+        terminal = control.get("v2", {})
+        observed_timeout = any(row["reason"] in ("deadline_exceeded", "replay_deadline_exceeded")
+                               for row in live["deployments"] + live["transitions"])
+        if (terminal.get("outcome"), terminal.get("reason"), terminal.get("status")) != (outcome, reason, code):
+            if scenario == "incompatible" or terminal.get("outcome") != "rejected" or not observed_timeout:
+                needs_activation = True
+        if set(ids.values()) != {("baseline", 0)}:
+            issues.append("rejected candidate acquired authority")
+    elif scenario == "reader-loss":
+        needs_activation = live["output_delivery_error"] != "output_reader_disconnected"
+    elif scenario == "malformed":
+        needs_activation = not live["input_error_observed"]
+    elif scenario == "saturation":
+        needs_activation = not (live["telemetry_records_dropped"] or 0)
+    else:
+        if control.get("v2", {}).get("outcome") != "committed" or (f"{profile}-v2", 1) not in ids.values():
+            issues.append("first candidate did not commit")
+        if live["first_identity"] != ("baseline", 0):
+            issues.append("first receipt was not from the initial incumbent")
+        if scenario == "rollback":
+            terminal = control.get("v3", {})
+            boundary = next((event["sequence"] for event in live["transitions"]
+                             if event["event"] == "candidate_rolled_back" and event["generation"] == 2), None)
+            needs_activation = (terminal.get("outcome"), terminal.get("reason"), terminal.get("status"), boundary) != (
+                "rolled_back", "application_output_rejected", 3, 49)
+            if (f"{profile}-v3", 2) not in ids.values() or any(
+                    ids.get(sequence) != (f"{profile}-v2", 1) for sequence in range(49, count + 1)):
+                issues.append("candidate was not exercised or the previous generation did not regain authority")
+        elif scenario in ("rolling", "crash-restart"):
+            first_commit = next((event for event in live["transitions"] if
+                                 event["event"] == "candidate_committed" and event["generation"] == 1), {})
+            second_commit = next((event for event in live["transitions"] if
+                                  event["event"] == "candidate_committed" and event["generation"] == 2), {})
+            if not first_commit or first_commit.get("candidate_pid") != second_commit.get("baseline_pid"):
+                issues.append("first candidate PID was not preserved as second deployment incumbent")
+            if scenario == "crash-restart":
+                recovery = directory / "crash-recovery"
+                if not recovery.exists():
+                    needs_activation = True
+                elif "worker_present=no" not in recovery.read_text().splitlines():
+                    issues.append("old worker still present or unobserved after broker kill")
+            if (control.get("v3", {}).get("outcome") != "committed" or live["last_identity"] != ("temperature-v3", 2)
+                    or not restart or restart["issues"] or restart_sequences != list(range(1, 21))
+                    or set(restart_ids.values()) != {("temperature-v3", 2)}
+                    or not restart["run_id"] or restart["run_id"] == live["run_id"]
+                    or any(restart["statuses"][job] != 0 for job in ("broker", "receiver", "producer"))):
+                issues.append("successive commits and pinned restart were not both proven")
+        elif live["last_identity"] != (f"{profile}-v2", 1):
+            issues.append("committed candidate does not own the final receipt")
+
+    timing_incomplete = any(run and (not run["received"] or not run["phase_records"]) for run in (live, restart))
+    timing_overrun = any(run and (run["received_late"] or run["decision_overruns"] or run["write_return_overruns"])
+                         for run in (live, restart))
+    result = {
+        "source_sha": source_sha,
+        "target": (directory / "uname.txt").read_text().strip(),
+        "plan": plan,
+        "percentiles": "Nearest rank ceil(p*N); each metric uses its own matches, null if empty.",
+        "scenario_status": "fail" if issues else "blocked" if needs_activation else "pass",
+        "timing_status": ("observed_overrun" if timing_overrun else "incomplete" if timing_incomplete
+                          else "no_overrun_observed"),
+        "fault_activation_unproven": needs_activation,
+        "issues": issues,
+        "live": live,
+        "restart": restart,
+    }
+    print(json.dumps(result, indent=2))
+    return 1 if issues or timing_overrun else 77 if needs_activation else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
