@@ -13,6 +13,9 @@ import unittest
 
 import deployment_hook
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from live_range_example import monotonic_ns
+
 BUILD = deployment_hook.BUILD
 FSYNC_FIXTURE = (Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 and Path(sys.argv[1]).is_file()
                  else None)
@@ -329,7 +332,7 @@ class RollingService(unittest.TestCase):
 
             def read_authority():
                 for line in authority:
-                    observed.append((time.monotonic_ns(), json.loads(line)))
+                    observed.append((monotonic_ns(), json.loads(line)))
 
             def read_telemetry():
                 with process.stdout, self.log.open("w", buffering=1) as telemetry:
@@ -350,7 +353,10 @@ class RollingService(unittest.TestCase):
             self.assertTrue(observed)
             self.assertEqual([row["sequence"] for _, row in observed], list(range(1, len(observed) + 1)))
             self.assertEqual(len({row["producer_run_id"] for _, row in observed}), 1)
-            self.assertTrue(all(received_ns < row["deadline_ns"] for received_ns, row in observed))
+            for received_ns, row in observed:
+                delta_ns = received_ns - row["deadline_ns"]
+                self.assertTrue(-75_000_000 <= delta_ns <= 0,
+                                f"sequence {row['sequence']}: receipt minus deadline = {delta_ns} ns")
             self.assertTrue(any(row["source"] == "candidate" and row["output_artifact"] == incumbent
                                 for _, row in observed))
             self.assertEqual(observed[-1][1]["output_artifact"], incumbent)
