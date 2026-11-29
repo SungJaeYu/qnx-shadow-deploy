@@ -346,6 +346,97 @@ void json_string(std::ostream& out, const std::string& text) {
     }
     out << '"';
 }
+struct SampleTelemetry {
+    const shadow::Sample& sample;
+    const shadow::Observation& baseline;
+    const shadow::Observation& candidate;
+    const shadow::Decision& decision;
+    const shadow::AcquisitionTiming& timing;
+    double seconds;
+    std::optional<double> truth;
+    shadow::Phase phase;
+    unsigned generation;
+    int baseline_pid;
+    int candidate_pid;
+    std::uint64_t start_ns;
+    std::uint64_t scheduled_release_ns;
+    std::uint64_t selected_ns;
+    std::uint64_t previous_work_completed_ns;
+    bool publication_miss;
+    bool live_input;
+    bool split_output;
+    bool shadow_qualification_omitted;
+    bool output_delivered;
+    const char* delivery_error;
+};
+void serialize_sample(std::ostream& out, const SampleTelemetry& record) {
+    using shadow::name;
+    const auto& sample = record.sample;
+    const auto& decision = record.decision;
+    const auto& timing = record.timing;
+    out << "{\"type\":\"sample\",\"sequence\":" << record.sample.sequence << ",\"time_s\":" << record.seconds
+              << ",\"truth\":";
+    if (record.truth) {
+        value(out, *record.truth);
+    } else {
+        out << "null";
+    }
+    if (record.live_input) {
+        out << ",\"acquired_ns\":" << sample.acquired_ns;
+    }
+    out << ",\"input\":" << sample.position_m << ",\"baseline\":";
+    observation(out, record.baseline, sample);
+    out << ",\"candidate\":";
+    observation(out, record.candidate, sample);
+    out << ",\"phase\":\"" << name(record.phase) << "\",\"source\":\"" << name(decision.source)
+              << "\",\"output\":";
+    if (decision.output) {
+        value(out, decision.output->position_m);
+    } else {
+        out << "null";
+    }
+    out << ",\"generation\":" << record.generation << ",\"baseline_pid\":" << record.baseline_pid
+              << ",\"candidate_pid\":" << record.candidate_pid
+              << ",\"event\":";
+    json_string(out, decision.event);
+    out << ",\"reason\":";
+    json_string(out, decision.reason);
+    out << ",\"baseline_check\":\"" << decision.baseline_check
+              << "\",\"candidate_check\":\"" << decision.candidate_check
+              << "\",\"decision_latency_ms\":" << static_cast<double>(record.selected_ns - sample.acquired_ns) / 1e6
+              << ",\"publication_miss\":" << (record.publication_miss ? "true" : "false")
+              << ",\"nominal_slot\":" << timing.nominal_slot
+              << ",\"skipped_nominal_slots\":" << timing.skipped_slots
+              << ",\"acquired_offset_ns\":" << sample.acquired_ns - record.start_ns
+              << ",\"scheduled_release_offset_ns\":" << record.scheduled_release_ns - record.start_ns
+              << ",\"decision_offset_ns\":" << record.selected_ns - record.start_ns;
+    if (!record.live_input) {
+        out << ",\"previous_work_completed_offset_ns\":";
+        if (sample.sequence == 1) {
+            out << "null";
+        } else {
+            out << record.previous_work_completed_ns - record.start_ns;
+        }
+    }
+    out << ",\"release_lateness_ms\":";
+    milliseconds(out, timing.scheduling_lateness_ns);
+    out << ",\"nominal_slot_lateness_ms\":";
+    milliseconds(out, timing.nominal_lateness_ns);
+    out << ",\"nominal_grid_lateness_ms\":";
+    milliseconds(out, timing.nominal_grid_lateness_ns);
+    out << ",\"acquisition_interval_ms\":";
+    milliseconds(out, timing.acquisition_interval_ns);
+    if (record.split_output) {
+        out << ",\"shadow_qualification_omitted\":" << (record.shadow_qualification_omitted ? "true" : "false");
+        out << ",\"output_delivered\":" << (record.output_delivered ? "true" : "false")
+            << ",\"output_delivery_error\":";
+        if (record.delivery_error) {
+            json_string(out, record.delivery_error);
+        } else {
+            out << "null";
+        }
+    }
+}
 std::string control_result(const char* outcome, unsigned generation, const std::string& reason,
                            shadow::Source owner) {
     std::ostringstream out;
@@ -780,51 +871,15 @@ int main(int argc, char** argv) {
                     }
                 }
             }
-            out << "{\"type\":\"sample\",\"sequence\":" << i << ",\"time_s\":" << seconds
-                      << ",\"truth\":";
-            if (trace.empty() && !range_input) value(out, truth); else out << "null";
-            if (range_input) out << ",\"acquired_ns\":" << sample.acquired_ns;
-            out << ",\"input\":" << sample.position_m << ",\"baseline\":";
-            observation(out, b, sample); out << ",\"candidate\":"; observation(out, c, sample);
-            out << ",\"phase\":\"" << name(supervisor.phase()) << "\",\"source\":\"" << name(decision.source)
-                      << "\",\"output\":";
-            if (decision.output) value(out, decision.output->position_m); else out << "null";
-            out << ",\"generation\":" << generation << ",\"baseline_pid\":" << (baseline ? baseline->pid() : -1)
-                      << ",\"candidate_pid\":" << (candidate ? candidate->pid() : -1)
-                      << ",\"event\":"; json_string(out, decision.event);
-            out << ",\"reason\":"; json_string(out, decision.reason);
-            out << ",\"baseline_check\":\"" << decision.baseline_check
-                      << "\",\"candidate_check\":\"" << decision.candidate_check
-                      << "\",\"decision_latency_ms\":" << static_cast<double>(selected_ns - sample.acquired_ns) / 1e6
-                      << ",\"publication_miss\":" << (publication_miss ? "true" : "false")
-                      << ",\"nominal_slot\":" << timing.nominal_slot
-                      << ",\"skipped_nominal_slots\":" << timing.skipped_slots
-                      << ",\"acquired_offset_ns\":" << sample.acquired_ns - start
-                      << ",\"scheduled_release_offset_ns\":" << next_release - start
-                      << ",\"decision_offset_ns\":" << selected_ns - start;
-            if (!range_input) {
-                out << ",\"previous_work_completed_offset_ns\":";
-                if (i == 1) {
-                    out << "null";
-                } else {
-                    out << previous_work_completed_ns - start;
-                }
-            }
-            out << ",\"release_lateness_ms\":";
-            milliseconds(out, timing.scheduling_lateness_ns);
-            out << ",\"nominal_slot_lateness_ms\":";
-            milliseconds(out, timing.nominal_lateness_ns);
-            out << ",\"nominal_grid_lateness_ms\":";
-            milliseconds(out, timing.nominal_grid_lateness_ns);
-            out << ",\"acquisition_interval_ms\":";
-            milliseconds(out, timing.acquisition_interval_ns);
-            if (split_output) {
-                out << ",\"shadow_qualification_omitted\":" << (shadow_qualification_omitted ? "true" : "false");
-                out << ",\"output_delivered\":" << (output_delivered ? "true" : "false")
-                    << ",\"output_delivery_error\":";
-                if (delivery_error) json_string(out, delivery_error);
-                else out << "null";
-            }
+            const SampleTelemetry record{
+                sample, b, c, decision, timing,
+                seconds, trace.empty() && !range_input ? std::optional<double>{truth} : std::nullopt,
+                supervisor.phase(), generation, baseline ? baseline->pid() : -1, candidate ? candidate->pid() : -1,
+                start, next_release, selected_ns, previous_work_completed_ns, publication_miss,
+                static_cast<bool>(range_input), split_output, shadow_qualification_omitted, output_delivered,
+                delivery_error,
+            };
+            serialize_sample(out, record);
             if (phase) phase->flush_start_ns = monotonic_ns();
             out << "}\n";
             telemetry.emit();
