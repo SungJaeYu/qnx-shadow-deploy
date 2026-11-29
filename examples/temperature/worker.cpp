@@ -29,7 +29,7 @@ int update(void* context, uint64_t, uint64_t acquired_ns, const uint8_t* input, 
 }
 
 int main(int argc, char** argv) {
-    if (argc != 4) return 2;
+    if (argc != 2) return 2;
     State state;
-    return shadow_application_worker(argv[3], sizeof(double), 2 * sizeof(double), update, &state);
+    return shadow_application_worker(argv[1], sizeof(double), 2 * sizeof(double), update, &state);
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include "shadow/protocol.hpp"
+#include "shadow/worker_arguments.hpp"
 #include <future>
 #include <memory>
 #include <string>
@@ -29,7 +30,8 @@ inline constexpr char qnx_candidate_exec_option[] = "--internal-qnx-candidate-ex
 class WorkerProcess {
 public:
     WorkerProcess(const std::string& executable, const std::string& mode, unsigned fault_after,
-                  WorkerLaunch launch = WorkerLaunch::standard, const ApplicationPeer& peer = {});
+                  WorkerLaunch launch = WorkerLaunch::standard, const ApplicationPeer& peer = {},
+                  const WorkerArguments& application_args = {});
     ~WorkerProcess();
     WorkerProcess(const WorkerProcess&) = delete;
     WorkerProcess& operator=(const WorkerProcess&) = delete;

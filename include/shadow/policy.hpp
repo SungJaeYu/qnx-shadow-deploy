@@ -12,6 +12,7 @@ struct ApplicationContract {
     std::uint32_t input_size() const { return native ? native->input_size : sizeof(double); }
     std::uint32_t output_size() const { return native ? native->output_size : sizeof(ScalarOutput); }
     std::string stamp() const { return scalar() ? id + ":" + quantity + ":" + unit : id; }
+    std::uint32_t adapter_abi() const { return native ? native->abi : 0; }
     ApplicationPeer peer() const { return {id, input_size(), output_size()}; }
 };
 struct Contract {
@@ -32,14 +33,17 @@ enum class Source { none, baseline, candidate };
 const char* name(Phase phase);
 const char* name(Source source);
 bool accepts_input(const ServiceSample&, const Contract&);
+using ApplicationMonitor = std::array<std::uint8_t, SHADOW_APPLICATION_MONITOR_CAPACITY>;
 std::string check_observation(const ServiceSample&, const Observation&, const std::optional<ServiceEstimate>&,
-                              const Contract&, std::uint64_t receipt_origin_ns);
+                              const Contract&, std::uint64_t receipt_origin_ns, ApplicationMonitor* monitor = nullptr);
 class PositionResidualMonitor {
 public:
+    ApplicationMonitor& application_monitor() { return application_monitor_; }
     bool accepts(const ServiceSample& sample, const ServiceEstimate& estimate, std::uint64_t interval_ns, const Contract& contract);
 private:
     std::optional<double> filter_lag_allowance_m_;
     unsigned consecutive_excesses_ = 0;
+    ApplicationMonitor application_monitor_{};
 };
 enum class DurableCommit { waiting, authorized, confirmed, retryable_failure, indeterminate };
 

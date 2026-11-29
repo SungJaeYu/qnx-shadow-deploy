@@ -71,4 +71,12 @@ wait "$telemetry_pid"
 children="$authority_pid"
 wait "$authority_pid"
 children=
+summary=$(tail -n 1 "$output_dir/telemetry.jsonl")
+receipt=$(tail -n 1 "$output_dir/authority.receipts")
+if ! grep -Eq '"event":"candidate_committed"' "$output_dir/telemetry.jsonl" ||
+   ! printf '%s\n' "$summary" | grep -Eq '"type":"summary".*"delivered_outputs":24,.*"incumbent":\{"generation":1,"label":"'"$profile"'-candidate"' ||
+   ! printf '%s\n' "$receipt" | grep -Eq '^[0-9]+ \{"type":"authoritative_output".*"sequence":24,"source":"baseline".*"output_artifact":"'"$profile"'-candidate","output_generation":1\}$'; then
+    echo "Deployment did not commit $profile-candidate and finish with its authority" >&2
+    exit 1
+fi
 printf '%s\n' "$output_dir/authority.receipts" "$output_dir/telemetry.jsonl"

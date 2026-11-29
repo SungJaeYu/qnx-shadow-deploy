@@ -10,6 +10,7 @@ constexpr std::size_t history_capacity = 64;
 struct CandidateManifest {
     std::string artifact, executable, mode;
     unsigned replay_samples = 0, fault_after = 0;
+    WorkerArguments arguments{};
 };
 CandidateManifest read_manifest(const std::string& path, const ApplicationContract& application = {});
 bool valid_artifact_label(const std::string& label);
@@ -27,6 +28,8 @@ struct StoredArtifact {
     unsigned fault_after = 0;
     WorkerLaunch launch = WorkerLaunch::standard;
     std::string contract_stamp{};
+    std::uint32_t input_size = 0, output_size = 0, adapter_abi = 0;
+    WorkerArguments arguments{};
 };
 class DeploymentState;
 struct StagingStatus {

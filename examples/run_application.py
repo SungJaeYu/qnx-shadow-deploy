@@ -26,10 +26,14 @@ def read_rows(stream, rows, progress=None, receipt=False):
                 progress.put(row["type"])
 
 
-def run(build, profile, directory, manifest=None, durable=None, initialize=False, expected_status=0, recording=None):
+def run(build, profile, directory, manifest=None, durable=None, initialize=False, expected_status=0,
+        recording=None, failure_sample=0, worker_args=()):
     config = (EXAMPLES / profile / "profile.conf").read_text()
     if durable:
         config = config.replace("deployment=continuous", f"deployment=durable\nstate_directory={durable}")
+    if worker_args:
+        config += f"worker_argc={len(worker_args)}\n"
+        config += "".join(f"worker_arg_{i}={arg}\n" for i, arg in enumerate(worker_args))
     config_path = directory / "service.conf"
     config_path.write_text(config)
     endpoint = directory / "control"
@@ -37,7 +41,7 @@ def run(build, profile, directory, manifest=None, durable=None, initialize=False
                       else ("shadow-interlock", "shadow-interlock-worker"))
     input_read, input_write = os.pipe()
     output_read, output_write = os.pipe()
-    count = 24 if manifest else 7
+    count = failure_sample or (24 if manifest else 7)
     with subprocess.Popen(
         [str(build / broker), "--worker", str(build / worker), "--config", str(config_path),
          "--control-socket", str(endpoint), "--application-fd", str(input_read),
@@ -79,7 +83,7 @@ def run(build, profile, directory, manifest=None, durable=None, initialize=False
                     result = json.loads(control.stdout)
                 assert producer.wait(timeout=5) == 0
             status = service.wait(timeout=5)
-            assert status == 0, (status, service.stderr.read())
+            assert status == (3 if failure_sample else 0), (status, service.stderr.read())
         finally:
             if input_write is not None:
                 os.close(input_write)
@@ -92,13 +96,18 @@ def run(build, profile, directory, manifest=None, durable=None, initialize=False
     if recording:
         recording.write_text("".join(json.dumps(row) + "\n" for row in telemetry))
     assessment = assess_receipts(telemetry, receipts)
-    assert assessment["status"] == "pass", assessment
+    assert assessment["status"] == ("fail" if failure_sample else "pass"), assessment
+    expected_outputs = count - bool(failure_sample)
+    assert assessment["identity_matches"] == expected_outputs and assessment["late_receipts"] == 0, assessment
+    if failure_sample:
+        assert any(row.get("sequence") == failure_sample and row.get("event") == "output_stopped" and
+                   row.get("reason") == "baseline_application_output_rejected" for row in telemetry)
     authority = [row for _, row in receipts]
     assert telemetry[0]["schema"] == 3
-    assert telemetry[-1]["delivered_outputs"] == count
+    assert telemetry[-1]["delivered_outputs"] == expected_outputs
     assert telemetry[-1]["input_error"] is None
     assert telemetry[-1]["decision_deadline_misses"] == 0
-    assert [row["sequence"] for row in authority] == list(range(1, count + 1))
+    assert [row["sequence"] for row in authority] == list(range(1, expected_outputs + 1))
     run_id = telemetry[0]["producer_run_id"]
     for row in authority:
         assert row["type"] == "authoritative_output" and row["schema"] == 2
@@ -152,14 +161,30 @@ def main():
                 restarted, _ = run(build, profile, directory, durable=durable)
                 assert {row["output_artifact"] for row in restarted} == {"temperature-candidate"}
         else:
-            bad = manifest_copy(build, profile, directory, fault_after="13")
+            bad = manifest_copy(build, profile, directory, argc="1", arg_0="13")
             authority, result = run(build, profile, directory, bad, expected_status=3)
             assert result["outcome"] == "rolled_back" and result["reason"] == "application_output_rejected"
             assert any(row["output_artifact"] == "interlock-candidate" for row in authority)
             assert authority[-1]["output_artifact"] == "baseline"
+            if args.check:
+                state = directory / "args-state"
+                # Both the empty argument and the argument containing whitespace
+                # and an equals sign must survive initial deploy and state recovery.
+                recipe = manifest_copy(build, profile, directory, argc="3", arg_0="27",
+                                       arg_1="  recipe=qa  ", arg_2="")
+                _, committed = run(build, profile, directory, recipe, state, True)
+                assert committed["outcome"] == "committed"
+                restarted, _ = run(build, profile, directory, durable=state, failure_sample=27,
+                                   worker_args=("99",))
+                assert {row["output_artifact"] for row in restarted} == {"interlock-candidate"}
+                initial, _ = run(build, profile, directory, failure_sample=4, worker_args=("4",))
+                assert {row["output_artifact"] for row in initial} == {"baseline"}
         if args.check:
             for changes, reason in [
                 ({"contract": "other-application-v1"}, "manifest_contract_mismatch"),
+                ({"output_size": "64"}, "manifest_application_schema_mismatch"),
+                ({"argc": "1"}, "manifest_worker_arguments_invalid"),
+                ({"argc": "1", "arg_0": "\x01"}, "manifest_worker_arguments_invalid"),
                 ({"executable": str(build / "shadow-worker")}, "Worker handshake failed"),
             ]:
                 bad = manifest_copy(build, profile, directory, **changes)

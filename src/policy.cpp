@@ -92,14 +92,16 @@ const char* name(Source s) {
 }
 Supervisor::Supervisor(Contract c, bool candidate_started, bool durable) : contract_(c), durable_(durable),
     phase_(candidate_started ? Phase::shadowing : Phase::idle) {
-    if (!std::isfinite(c.residual_allowance_m) || c.residual_allowance_m < 0 ||
-        !c.residual_excess_samples)
-        throw std::invalid_argument("Invalid position residual policy");
-    if (!c.deadline_ns || !c.period_ns || !c.qualification_samples || !c.probation_samples ||
-        !std::isfinite(c.max_position_m) || c.max_position_m <= 0 ||
-        !std::isfinite(c.max_velocity_mps) || c.max_velocity_mps <= 0 ||
-        !std::isfinite(c.max_step_m) || c.max_step_m <= 0)
-        throw std::invalid_argument("Contract limits and sample counts must be positive and finite");
+    if (!c.deadline_ns || !c.period_ns || !c.qualification_samples || !c.probation_samples)
+        throw std::invalid_argument("Contract timing and sample counts must be positive");
+    if (c.application.id.empty()) {
+        if (!std::isfinite(c.residual_allowance_m) || c.residual_allowance_m < 0 || !c.residual_excess_samples)
+            throw std::invalid_argument("Invalid position residual policy");
+        if (!std::isfinite(c.max_position_m) || c.max_position_m <= 0 ||
+            !std::isfinite(c.max_velocity_mps) || c.max_velocity_mps <= 0 ||
+            !std::isfinite(c.max_step_m) || c.max_step_m <= 0)
+            throw std::invalid_argument("Range contract limits must be positive and finite");
+    }
 }
 Decision Supervisor::stop_output(const std::string& reason) {
     phase_ = Phase::failed;
@@ -125,7 +127,7 @@ void Supervisor::adopt_committed() {
 void Supervisor::begin_shadowing(const ServiceEstimate& last_replayed, const PositionResidualMonitor& replay_monitor) {
     if (phase_ != Phase::warming) throw std::logic_error("Candidate is not warming");
     phase_ = Phase::shadowing; last_candidate_ = last_replayed;
-    if (contract_.application.scalar()) candidate_residual_ = replay_monitor;
+    if (!contract_.application.id.empty()) candidate_residual_ = replay_monitor;
     pending_event_ = "candidate_ready"; pending_reason_ = "replay_caught_up";
 }
 void Supervisor::reject_staging(const std::string& reason) {
@@ -152,7 +154,7 @@ bool accepts_input(const ServiceSample& sample, const Contract& contract) {
 
 std::string check_observation(const ServiceSample& s, const Observation& o,
                               const std::optional<ServiceEstimate>& previous, const Contract& contract,
-                              std::uint64_t receipt_origin_ns) {
+                              std::uint64_t receipt_origin_ns, ApplicationMonitor* monitor) {
     switch (o.status) {
     case TransportStatus::timeout: return "deadline_exceeded";
     case TransportStatus::disconnected: return "worker_disconnected";
@@ -168,9 +170,13 @@ std::string check_observation(const ServiceSample& s, const Observation& o,
     if (o.completed_ns < receipt_origin_ns || o.completed_ns - receipt_origin_ns > contract.deadline_ns)
         return "deadline_exceeded";
     if (app.native) {
-        return app.native->accept_output(s.payload.data(), e.payload.data(),
-                                         previous ? previous->payload.data() : nullptr)
-            ? "ok" : "application_output_rejected";
+        auto next = monitor ? *monitor : ApplicationMonitor{};
+        if (!app.native->accept_output(s.payload.data(), e.payload.data(),
+                                       previous ? previous->payload.data() : nullptr,
+                                       app.native->monitor_size ? next.data() : nullptr))
+            return "application_output_rejected";
+        if (monitor) *monitor = next;
+        return "ok";
     }
     if (app.scalar()) {
         const auto output = decode<ScalarOutput>(e.payload);
@@ -207,9 +213,9 @@ Decision Supervisor::step(const ServiceSample& s, const Observation& b, const Ob
     if (candidate_pending) last_sample_interval_ns_ = sample_interval_ns;
     last_sequence_ = s.sequence;
     last_acquired_ns_ = s.acquired_ns;
-    d.baseline_check = needs_baseline() ? check_observation(s, b, last_baseline_, contract_, s.acquired_ns) : "not_running";
+    d.baseline_check = needs_baseline() ? check_observation(s, b, last_baseline_, contract_, s.acquired_ns, &baseline_residual_.application_monitor()) : "not_running";
     d.candidate_check = candidate_pending ? "pending" :
-        needs_candidate() ? check_observation(s, c, last_candidate_, contract_, s.acquired_ns) : "not_running";
+        needs_candidate() ? check_observation(s, c, last_candidate_, contract_, s.acquired_ns, &candidate_residual_.application_monitor()) : "not_running";
     if (d.baseline_check == "ok" && !baseline_residual_.accepts(s, b.estimate, sample_interval_ns, contract_))
         d.baseline_check = "measurement_residual_exceeded";
     if (d.candidate_check == "ok" && !candidate_residual_.accepts(s, c.estimate, sample_interval_ns, contract_))
@@ -299,7 +305,7 @@ bool Supervisor::finish_pending_candidate(const ServiceSample& s, const Observat
         d.candidate_check = "drained_without_validation";
         return false;
     }
-    d.candidate_check = check_observation(s, c, last_candidate_, contract_, s.acquired_ns);
+    d.candidate_check = check_observation(s, c, last_candidate_, contract_, s.acquired_ns, &candidate_residual_.application_monitor());
     if (d.candidate_check == "ok" && !candidate_residual_.accepts(s, c.estimate, last_sample_interval_ns_, contract_))
         d.candidate_check = "measurement_residual_exceeded";
     if (d.candidate_check == "ok") {

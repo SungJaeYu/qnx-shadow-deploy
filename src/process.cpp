@@ -276,7 +276,7 @@ void validate_qnx_guest_profile() {
 #endif
 
 WorkerProcess::WorkerProcess(const std::string& executable, const std::string& mode, unsigned fault_after,
-                             WorkerLaunch launch, const ApplicationPeer& peer)
+                             WorkerLaunch launch, const ApplicationPeer& peer, const WorkerArguments& application_args)
     : impl_(std::make_unique<Impl>()) {
     impl_->peer = peer;
     Pipe to_child, from_child;
@@ -285,8 +285,19 @@ WorkerProcess::WorkerProcess(const std::string& executable, const std::string& m
     actions.dup(from_child.fd[1], STDOUT_FILENO);
     for (int fd : {to_child.fd[0], to_child.fd[1], from_child.fd[0], from_child.fd[1]}) actions.close_fd(fd);
     std::string count = std::to_string(fault_after);
-    char* args[]{const_cast<char*>(executable.c_str()), const_cast<char*>(mode.c_str()), count.data(),
-                 peer.id.empty() ? nullptr : const_cast<char*>(peer.id.c_str()), nullptr};
+    std::vector<char*> args{const_cast<char*>(executable.c_str())};
+    if (peer.id.empty()) {
+        if (!application_args.empty()) throw std::invalid_argument("application arguments require the application protocol");
+        args.push_back(const_cast<char*>(mode.c_str()));
+        args.push_back(count.data());
+    } else {
+        if (application_args.size() > max_worker_arguments ||
+            !std::all_of(application_args.begin(), application_args.end(), valid_worker_argument))
+            throw std::invalid_argument("invalid application worker arguments");
+        args.push_back(const_cast<char*>(peer.id.c_str()));
+        for (const auto& arg : application_args) args.push_back(const_cast<char*>(arg.c_str()));
+    }
+    args.push_back(nullptr);
     int error;
     if (launch == WorkerLaunch::qnx_guest_candidate) {
         if (!peer.id.empty()) throw std::invalid_argument("guest candidate launcher requires the v2 range contract");
@@ -300,7 +311,7 @@ WorkerProcess::WorkerProcess(const std::string& executable, const std::string& m
         throw std::invalid_argument("--qnx-guest-profile requires the QNX x86-64 guest");
 #endif
     } else {
-        error = posix_spawn(&impl_->child, executable.c_str(), &actions.value, nullptr, args, environ);
+        error = posix_spawn(&impl_->child, executable.c_str(), &actions.value, nullptr, args.data(), environ);
     }
     if (error) { impl_->child = -1; throw std::runtime_error("Cannot start worker: " + std::string(std::strerror(error))); }
     // Close child ends before reading the handshake so an early exit produces EOF.

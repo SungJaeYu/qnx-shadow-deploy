@@ -765,15 +765,24 @@ int main(int argc, char** argv) {
         std::vector<PhaseTiming> phase_records(phase_timing ? std::min(samples, phase_timing_capacity) : 0);
         StoredArtifact incumbent{{0, "baseline", "generation-0"}, worker, baseline_mode, {},
                                  app.id.empty() ? fault_after : 0, WorkerLaunch::standard, app.stamp()};
+        if (!app.id.empty()) {
+            incumbent.input_size = app.input_size();
+            incumbent.output_size = app.output_size();
+            incumbent.adapter_abi = app.adapter_abi();
+            incumbent.arguments = config.worker_arguments;
+        }
         std::optional<DeploymentState> store;
         if (durable) {
             store.emplace(config.state_directory, initialize_state);
             incumbent = initialize_state ? store->pin(std::move(incumbent)) : store->read_current();
         }
-        if (incumbent.contract_stamp != app.stamp())
+        if (incumbent.contract_stamp != app.stamp() || (!app.id.empty() &&
+            (incumbent.input_size != app.input_size() || incumbent.output_size != app.output_size() ||
+             incumbent.adapter_abi != app.adapter_abi())))
             throw std::invalid_argument("durable incumbent contract does not match the configured application");
         auto baseline = std::make_unique<WorkerProcess>(incumbent.executable, incumbent.mode,
-                                                       incumbent.fault_after, incumbent.launch, app.peer());
+                                                       incumbent.fault_after, incumbent.launch, app.peer(),
+                                                       incumbent.arguments);
         if (initialize_state) store->seed(incumbent);
         else if (store) store->reconcile_objects(incumbent.identity);
         StoredArtifact staging_artifact;
