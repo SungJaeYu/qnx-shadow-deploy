@@ -186,10 +186,14 @@ run_broker() {
     fi
     (
         if [ "$first_stage" -gt 0 ]; then exec 5>"$pipes/deploy"; fi
-        IFS= read -r meta || exit 77
+        # Wake the producer as soon as the broker begins its metadata row.
+        first=$(dd bs=1 count=1 2>/dev/null) || exit 77
+        [ "$first" = "{" ] || exit 77
+        printf 'ready\n' >"$pipes/start"
+        IFS= read -r rest || exit 77
+        meta=$first$rest
         case $meta in '{"type":"meta",'*) ;; *) exit 77 ;; esac
         printf '%s\n' "$meta"
-        printf 'ready\n' >"$pipes/start"
         if [ "$scenario" = saturation ]; then IFS= read -r release <"$pipes/drain"; fi
         if [ "$first_stage" -gt 0 ]; then
             committed=

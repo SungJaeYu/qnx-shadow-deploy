@@ -11,7 +11,7 @@ tools/qualification/package.sh BUILD_DIR NEW_KIT_DIR "$build_source_sha" build-d
 (cd NEW_KIT_DIR && shasum -a 256 -c SHA256SUMS)
 ```
 
-Use a native kit for the target architecture and OS. QNX binaries need the loader `ldqnx-64.so.2` and matching SDK runtime libraries reported by target `ldd`. Confirm the mount is writable, executable and supports FIFOs and local AF_UNIX sockets. Use the QEMU guest's `/data` or the Pi fixture's designated RAM filesystem such as `/issue5-ram`. Keep capture paths short enough for local sockets. The target needs `sh`, `cat`, `sed`, `grep`, `cksum`, `mktemp`, `mkfifo`, `sleep`, and `uname`. Use the target's established transfer path and verify the kit hash. Preserve prior captures. The collector renders executable-absolute manifests on target.
+Use a native kit for the target architecture and OS. QNX binaries need the loader `ldqnx-64.so.2` and matching SDK runtime libraries reported by target `ldd`. Confirm the mount is writable, executable and supports FIFOs and local AF_UNIX sockets. Use the QEMU guest's `/data` or the Pi fixture's designated RAM filesystem such as `/issue5-ram`. Keep capture paths short enough for local sockets. The target needs `sh`, `cat`, `dd`, `sed`, `grep`, `cksum`, `mktemp`, `mkfifo`, `sleep`, and `uname`. Use the target's established transfer path and verify the kit hash. Preserve prior captures. The collector renders executable-absolute manifests on target.
 
 Prepare an environment file for hardware/model, QNX release and BSP or host release, VM resources if applicable, clock resolution if available, build/toolchain provenance, filesystem, load, scheduling and affinity. These cases use standard worker launch. The x86-only restricted launch profile cannot run the application examples.
 
