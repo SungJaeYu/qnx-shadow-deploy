@@ -55,6 +55,7 @@ def main():
                 assert script("return innerWidth <= 650 && recording.getClientRects().length > 0")
 
                 def upload(path, status):
+                    script("document.querySelector('#connection').textContent = ''")
                     command(f"/element/{element}/value", {"text": str(path.resolve())})
                     for _ in range(60):
                         if script("return document.querySelector('#connection').textContent") == status:
@@ -68,6 +69,12 @@ def main():
                 assert "Sequence 20" in script("return document.querySelector('#decision-summary').textContent")
                 assert "0.680804" in script("return document.querySelector('#field-table').innerText")
                 assert script("return document.documentElement.scrollWidth <= innerWidth")
+                evidence = archive.parent
+                upload(evidence / "robot-timeout.json", "Comparison report loaded")
+                assert "Sequence 27" in script("return document.querySelector('#decision-summary').textContent")
+                assert "26 / 60" in script("return document.querySelector('#evidence-metrics').innerText")
+                upload(evidence / "recorded-robot.json", "Comparison report loaded")
+                assert script("return document.querySelector('#comparison-verdict').textContent") == "eligible"
                 report = json.loads(archive.read_bytes())
                 meta = {"type": "meta", "schema": 3, "application": "native-v1", "contract_id": report["contract"],
                         "backend": "host-posix-pipes", "input_size": 21, "output_size": 21, "deadline_ms": 65,

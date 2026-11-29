@@ -12,6 +12,18 @@ The rejected candidate returned −0.3404 rad/s when the input was +0.3404 rad/s
 
 Download a report and load it under **Run evidence** in the Workbench. [Car](field-comparison/drive.json) · [Robot](field-comparison/robot.json) · [Reversed axis](field-comparison/axis.json)
 
+## Workbench reports with recorded rules
+
+Download a JSON report and open it in **Run evidence**. These Linux replays used the input hashes below and the same motion profile. The broker recorded the active field dictionary at startup.
+
+| Recording | Verdict | Independent incumbent receipts |
+| --- | --- | --- |
+| [KITTI-360 reversed axis](field-comparison/recorded-axis.json) | Rejected at sequence 20. The rate difference was 0.6808 rad/s and the recorded limit was 0.35 rad/s. | 60/60 on time |
+| [NCLT first attempt](field-comparison/robot-timeout.json) | Incomplete. The broker timed out waiting for input 27. | 26/60 planned, all 26 acquired inputs received on time |
+| [NCLT repeat](field-comparison/recorded-robot.json) | Eligible at sequence 12 on the same input and settings. | 60/60 on time |
+
+The source interval between NCLT observations 26 and 27 was 199.573 ms. The two captures establish different outcomes on this host. The cause of the timing difference remains open in [#57](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/57).
+
 ## Data provenance
 
 - **Car.** KITTI-360 OXTS, drive `2013_05_28_drive_0000_sync`, source frames 1000–1059. Source timestamps expressed on the importer's archive clock run from `1369730867219522844` to `1369730873379390571` ns. The importer takes `vf` and `wu` by name from the archive's field dictionary. [KITTI-360 download](https://www.cvlibs.net/datasets/kitti-360/download.php) · [OXTS archive used](https://s3.eu-central-1.amazonaws.com/avg-projects/KITTI-360/89a6bae3c8a6f789e12de4807fc1e8fdcf182cf4/data_poses_oxts.zip)

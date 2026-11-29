@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "verdict": "incomplete",
+  "broker_verdict": "incomplete",
+  "incumbent": {
+    "generation": 0,
+    "label": "baseline",
+    "object": "generation-0"
+  },
+  "backend": "host-posix-pipes",
+  "contract": "ego-motion-v1",
+  "decision_deadline_ms": 65,
+  "eligible_sequences": [
+    12
+  ],
+  "candidate_samples_observed": 20,
+  "skipped_nominal_slots": 6,
+  "delivery_status": "fail",
+  "requested_outputs": 60,
+  "acquired_inputs": 26,
+  "incumbent_receipts": 26,
+  "late_receipts": 0,
+  "missing_outputs": 34,
+  "first_failure": {
+    "sequence": 27,
+    "generation": null,
+    "reason": "application_input_timeout",
+    "event": "input_stopped",
+    "input": null,
+    "baseline": null,
+    "candidate": null,
+    "violations": [],
+    "recording_source_ns": 1326031438431454000,
+    "recording_source_ns_text": "1326031438431454000"
+  },
+  "field_rules_source": "recorded",
+  "field_rules": {
+    "contract": "ego-motion-v1",
+    "payload_bytes": 21,
+    "presence_byte": 16,
+    "float64_le": [
+      {
+        "field": "forward_speed",
+        "unit": "m/s",
+        "offset": 0,
+        "mask": 1,
+        "max_input_residual": 2.0
+      },
+      {
+        "field": "up_angular_rate",
+        "unit": "rad/s",
+        "offset": 8,
+        "mask": 2,
+        "max_input_residual": 0.35
+      }
+    ]
+  },
+  "type": "comparison_report",
+  "lines": [
+    "ego-motion-v1: incomplete",
+    "Incumbent receipts 26/60, 0 late, 34 missing (deadline 65 ms).",
+    "Candidate observations 20. Eligible at [12]. Skipped nominal slots 6.",
+    "Acquired 26 inputs. Planned: 60.",
+    "Independent delivery evidence: fail. Broker verdict: incomplete.",
+    "First failure at sequence 27, generation None: application_input_timeout.",
+    "Recording source time 1326031438431454000 ns."
+  ]
+}
