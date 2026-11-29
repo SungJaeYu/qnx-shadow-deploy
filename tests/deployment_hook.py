@@ -6,12 +6,15 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
 
 BUILD = Path(sys.argv.pop(1)).resolve()
 DEFAULT_HOOK_TIMEOUT_MS = 4000
+LIFECYCLE_TIMING = {"period_ms": 200, "deadline_ms": 150}
+LIFECYCLE_HOOK_TIMEOUT_MS = 8000
 
 
 class DeploymentHook(unittest.TestCase):
@@ -33,18 +36,22 @@ class DeploymentHook(unittest.TestCase):
         path.write_text("".join(f"{key}={value}\n" for key, value in fields.items()))
         return path
 
-    def broker(self, stdout=None, control_stdin=False, *, period_ms=50, deadline_ms=40):
+    def broker(self, stdout=None, control_stdin=False, *, period_ms=50, deadline_ms=40,
+               authority_fd=None, wait_for_ready=True):
         command = [str(BUILD / "shadow-demo"), "--worker", str(BUILD / "shadow-worker"),
                    "--control-socket", str(self.endpoint), "--samples", "240", "--period-ms", str(period_ms),
                    "--deadline-ms", str(deadline_ms), "--qualify", "3", "--probation", "20"]
         if control_stdin:
             command += ["--control-stdin"]
+        if authority_fd is not None:
+            command += ["--output-fd", str(authority_fd)]
         broker = subprocess.Popen(command, stdin=subprocess.PIPE if control_stdin else subprocess.DEVNULL,
-                                  stdout=self.output if stdout is None else stdout)
+                                  stdout=self.output if stdout is None else stdout,
+                                  pass_fds=() if authority_fd is None else (authority_fd,))
         if broker.stdin:
             self.addCleanup(broker.stdin.close)
         self.addCleanup(self.stop, broker)
-        if stdout is None:
+        if stdout is None and wait_for_ready:
             self.wait_for(lambda r: r.get("sequence") == 8)
         return broker
 
@@ -124,20 +131,37 @@ class DeploymentHook(unittest.TestCase):
         self.addCleanup(os.close, reader)
         self.addCleanup(os.close, writer)
         os.set_blocking(writer, False)
-        try:
-            while True:
-                os.write(writer, b"x" * 4096)
-        except BlockingIOError:
-            pass
+        for chunk in (b"x" * 4096, b"x"):
+            try:
+                while True:
+                    os.write(writer, chunk)
+            except BlockingIOError:
+                pass
         os.set_blocking(writer, True)
-        self.broker(stdout=writer)
-        ready_by = time.monotonic() + 3
-        while not self.endpoint.exists() and time.monotonic() < ready_by:
-            time.sleep(0.01)
-        self.assertTrue(self.endpoint.exists())
-        # Replay needs four completed baseline samples.
-        time.sleep(0.4)
-        self.outcome(self.hook(self.manifest("good.manifest")), 0, "committed", 1,
+        source, sink = os.pipe()
+        baseline = []
+        replay_ready = threading.Event()
+
+        def drain_authority():
+            with os.fdopen(source) as stream:
+                for line in stream:
+                    record = json.loads(line)
+                    if record["source"] == "baseline" and len(baseline) < 4:
+                        baseline.append(record["sequence"])
+                        if len(baseline) == 4:
+                            replay_ready.set()
+
+        drain = threading.Thread(target=drain_authority, daemon=True)
+        drain.start()
+        self.addCleanup(drain.join, 3)
+        try:
+            broker = self.broker(stdout=writer, authority_fd=sink, **LIFECYCLE_TIMING)
+        finally:
+            os.close(sink)
+        self.assertTrue(replay_ready.wait(4), f"four baseline receipts not observed, broker exit={broker.poll()}")
+        self.assertEqual(baseline, [1, 2, 3, 4])
+        # The prefilled telemetry pipe remains unread while authority is drained.
+        self.outcome(self.hook(self.manifest("good.manifest"), LIFECYCLE_HOOK_TIMEOUT_MS), 0, "committed", 1,
                      "probation_passed", "candidate")
 
     def test_completed_preparation_rejection_reserves_generation_until_reported(self):
@@ -170,20 +194,38 @@ class DeploymentHook(unittest.TestCase):
         self.outcome(self.hook(good), 0, "committed", 2, "probation_passed", "candidate")
 
     def test_fragmented_request_isolated_from_next_client(self):
-        self.broker()
+        broker = self.broker(wait_for_ready=False, **LIFECYCLE_TIMING)
         good = self.manifest("good.manifest")
+
+        def latest_sample():
+            for line in reversed(self.log.read_text().splitlines(keepends=True)):
+                if line.endswith("\n"):
+                    row = json.loads(line)
+                    if row.get("type") == "sample":
+                        return row
+            return {}
+
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
             client.settimeout(2)
-            client.connect(str(self.endpoint))
+            try:
+                self.wait_for(lambda row: row.get("sequence") == 8)
+                client.connect(str(self.endpoint))
+            except (OSError, AssertionError) as error:
+                last = latest_sample()
+                raise self.failureException(
+                    f"fragmented request startup failed: {error}, broker exit={broker.poll()}, "
+                    f"last sequence={last.get('sequence')}, event={last.get('event')}, reason={last.get('reason')}"
+                ) from error
             path = os.fsencode(good)
             client.sendall(path[:2])
-            time.sleep(0.12)
+            last_sequence = latest_sample()["sequence"]
+            self.wait_for(lambda r: r.get("sequence", 0) >= last_sequence + 2)
             client.sendall(path[2:] + b"\n")
             with client.makefile("rb") as replies:
                 self.assertEqual(replies.readline(), b"a 1\n")
                 self.outcome(self.hook(good), 4, "refused", None, "deployment_busy", "baseline")
                 # Terminal commit follows replay, qualification and 20 probation samples.
-                client.settimeout(DEFAULT_HOOK_TIMEOUT_MS / 1000)
+                client.settimeout(LIFECYCLE_HOOK_TIMEOUT_MS / 1000)
                 self.assertEqual(replies.readline().split(maxsplit=1)[0], b"0")
 
 
