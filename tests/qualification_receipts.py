@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Exercise qualification dispositions without relying on scheduler timing."""
+import csv
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -18,7 +20,8 @@ def jsonl(path, rows):
 
 def fixture(directory, case, omit_phases=(), tamper_receipt=False, late=False, interrupted=False,
             skip_counts=None, has_summary=True, control_args=(1, 2), event_generation=1,
-            delay_reason="deadline_exceeded", delay_event="candidate_rejected"):
+            delay_reason="deadline_exceeded", delay_event="candidate_rejected",
+            committed_status=0, rejected_late=False):
     live = directory / "live"
     live.mkdir(parents=True)
     reader_loss = case == "reader-loss"
@@ -39,8 +42,9 @@ def fixture(directory, case, omit_phases=(), tamper_receipt=False, late=False, i
             jsonl(live / "v2.result", [{"outcome": "rejected", "generation": attempt_generation,
                                        "reason": delay_reason}])
         else:
-            (live / "v2.status").write_text("0\n")
-            jsonl(live / "v2.result", [{"outcome": "committed"}])
+            if committed_status is not None:
+                (live / "v2.status").write_text(f"{committed_status}\n")
+            jsonl(live / "v2.result", [{"outcome": "committed", "reason": "probation_passed"}])
     rows = [{"type": "meta", "requested_inputs": planned, "deadline_ms": 30, "period_ms": 50,
              "deployment": "continuous", "producer_run_id": "test-run", "input_source": "live-range-mm"}]
     phases, receipts, acquisitions = [], [], []
@@ -68,7 +72,7 @@ def fixture(directory, case, omit_phases=(), tamper_receipt=False, late=False, i
         if seq not in omit_phases:
             phases.append({"type": "phase_timing", "sequence": seq, "acquired_ns": stamp,
                            "selected_ns": stamp + 100, "authority_write_start_ns": stamp + 200,
-                           "authority_write_end_ns": stamp + 210,
+                           "authority_write_end_ns": stamp + (DEADLINE + 1 if rejected_late and not delivered else 210),
                            "authority_write_outcome": "accepted" if delivered else "rejected"})
         if delivered:
             output = {"type": "authoritative_output", "schema": 1, "sequence": seq,
@@ -102,7 +106,11 @@ def run(root, name, code, timing, case="range", **changes):
 
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
-    complete = run(root, "complete", 0, "no_overrun_observed", skip_counts=(2, 7))["live"]
+    complete_report = run(root, "complete", 0, "no_overrun_observed", skip_counts=(2, 7))
+    complete = complete_report["live"]
+    for name, code in (("commit-bad-exit", 6), ("commit-missing-exit", None)):
+        mismatch = run(root, name, 1, "no_overrun_observed", committed_status=code)
+        assert "v2 control outcome does not match its exit status" in mismatch["issues"]
     assert complete["initial_unoccupied_slots"] == 2 and complete["skipped_nominal_slots"] == 7
     for name, has_summary in (("missing-slot-fields", True), ("missing-summary", False)):
         live = run(root, name, 0 if has_summary else 77,
@@ -121,9 +129,41 @@ with tempfile.TemporaryDirectory() as temp:
         report = run(root, f"{case}-interrupted", 1, "no_overrun_observed", case=case, interrupted=True)
         assert report["live"]["receipt_check"]["status"] == "fail"
     run(root, "saturated", 0, "no_overrun_observed", case="saturation")
+    reports = {"complete": complete_report}
     for name, excluded in (("no-phase", (1, 2)), ("partial-phase", (1,))):
         report = run(root, name, 77, "incomplete", omit_phases=excluded)
+        reports[name] = report
         assert report["live"]["acquired_to_decision"]["matched"] == 2
         assert report["live"]["acquired_to_accepted_write_return"]["matched"] == 2 - len(excluded)
     report = run(root, "reader-loss", 0, "no_overrun_observed", case="reader-loss")
     assert report["live"]["received"] == 20 and report["scenario_status"] == "pass"
+    assert report["live"]["rejected_write_return_overruns"] == 0
+    late_rejected = run(root, "late-rejected-write", 1, "observed_overrun", case="reader-loss", rejected_late=True)
+    assert late_rejected["live"]["write_return_overruns"] == 0
+    assert late_rejected["live"]["rejected_write_return_overruns"] == 1
+    reports["late-rejected-write"] = late_rejected
+    # Old analyzers may lack counters even with timing coverage.
+    older = json.loads(json.dumps(complete_report))
+    del older["live"]["decision_overruns"]
+    del older["live"]["write_return_overruns"]
+    reports["old"] = older
+    summary_path = root / "summaries"
+    summary_path.mkdir()
+    for label, report in reports.items():
+        (summary_path / f"{label}.summary.json").write_text(json.dumps(report))
+    provenance = root / "provenance.tsv"
+    provenance.write_text(
+        "platform\tcapture_pattern\truntime_provenance\truntime_artifact_sha256\tbroker_override_sha256\t"
+        "collector_sha256\tcapture_archive\n"
+        "host\t*\ttest\t\t\t\ttest\n"
+    )
+    aggregate = subprocess.check_output(
+        [sys.executable, str(ANALYZER.with_name("report.py")), "host", str(summary_path),
+         "--provenance", str(provenance)], text=True
+    )
+    table = {row["capture"]: row for row in csv.DictReader(io.StringIO(aggregate), delimiter="\t")}
+    assert table["complete"]["decision_overruns"] == table["complete"]["write_return_overruns"] == "0"
+    assert table["partial-phase"]["write_matched"] == "1" and table["partial-phase"]["write_return_overruns"] == "0"
+    assert table["no-phase"]["decision_overruns"] == "0" and table["no-phase"]["write_return_overruns"] == ""
+    assert table["old"]["decision_overruns"] == table["old"]["write_return_overruns"] == ""
+    assert table["late-rejected-write"]["rejected_write_return_overruns"] == "1"

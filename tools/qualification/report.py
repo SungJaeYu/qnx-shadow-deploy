@@ -50,6 +50,10 @@ def rows(path, platform, provenance):
             result["performance_load_unproven"],
             *[run[key] for key in COUNTS],
             *[run[metric][key] for metric in METRICS.values() for key in STATISTICS],
+            run.get("decision_overruns") if run[METRICS["decision"]]["matched"] else None,
+            run.get("write_return_overruns") if run[METRICS["write"]]["matched"] else None,
+            run.get("rejected_write_return_matched"),
+            run.get("rejected_write_return_overruns") if run.get("rejected_write_return_matched") else None,
             "; ".join(outcomes), "; ".join(result["issues"]) or "none",
         ]
 
@@ -74,7 +78,8 @@ def main():
         "fault_activation_unproven", "receiver_verification_incomplete", "performance_load_unproven",
         *COUNTS,
         *[f"{prefix}_{key}" for prefix in METRICS for key in STATISTICS],
-        "outcome", "issues",
+        "decision_overruns", "write_return_overruns",
+        "rejected_write_return_matched", "rejected_write_return_overruns", "outcome", "issues",
     ])
     for path in inputs:
         writer.writerows(rows(path, args.platform, provenance))

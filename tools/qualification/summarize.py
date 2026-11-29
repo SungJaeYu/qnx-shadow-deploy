@@ -10,6 +10,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from verify_output_receipts import assess_receipts, decode_record, read_receipts, validate_authority
 
 
+OVERRUN_FIELDS = ("received_late", "decision_overruns", "write_return_overruns", "rejected_write_return_overruns")
+
+
 def latency(values, expected=None):
     ordered = sorted(values)
     indices = len(ordered)
@@ -112,7 +115,7 @@ def analyze(run, profile, period, deadline, requested):
     if len(set(received)) != len(received):
         issues.append("duplicate receipts")
     phase_by_sequence = {row["sequence"]: row for row in phases}
-    selection_ns, write_ns, selected_only = [], [], []
+    selection_ns, write_ns, rejected_write_ns, selected_only = [], [], [], []
     telemetry_selection_count = 0
     for sequence, row in phase_by_sequence.items():
         acquired = row.get("acquired_ns")
@@ -123,8 +126,11 @@ def analyze(run, profile, period, deadline, requested):
             selection_ns.append(row["selected_ns"] - acquired)
         if row.get("authority_write_outcome") in ("accepted", "accepted_late"):
             write_ns.append(row["authority_write_end_ns"] - acquired)
-        elif sequence in sample_rows and sample_rows[sequence].get("output") is not None:
-            selected_only.append(sequence)
+        else:
+            if row.get("authority_write_outcome") == "rejected" and row.get("authority_write_end_ns") is not None:
+                rejected_write_ns.append(row["authority_write_end_ns"] - acquired)
+            if sequence in sample_rows and sample_rows[sequence].get("output") is not None:
+                selected_only.append(sequence)
 
     transitions = [
         {key: row[key] for key in ("sequence", "event", "reason", "candidate_pid", "baseline_pid", "generation")}
@@ -139,7 +145,13 @@ def analyze(run, profile, period, deadline, requested):
     for name in ("v2", "v3"):
         result = records(run / f"{name}.result")
         if result:
-            controls[name] = {**result[0], "status": status(run / f"{name}.status")}
+            reply = result[0]
+            code = status(run / f"{name}.status")
+            controls[name] = {**reply, "status": code}
+            expected_code = {"committed": 0, "rejected": 2, "rolled_back": 3, "refused": 4,
+                             "unknown": 5, "failed": 6, "indeterminate": 6}.get(reply.get("outcome"))
+            if expected_code is None or code != expected_code:
+                issues.append(f"{name} control outcome does not match its exit status")
     drops = summary.get("telemetry_records_dropped")
     if drops is None and (run / "broker.stderr").exists():
         for line in (run / "broker.stderr").read_text().splitlines():
@@ -215,6 +227,8 @@ def analyze(run, profile, period, deadline, requested):
                              for label, generation in sorted(set(ids.values()))},
         "decision_overruns": sum(item > deadline_ns for item in selection_ns),
         "write_return_overruns": sum(item > deadline_ns for item in write_ns),
+        "rejected_write_return_matched": len(rejected_write_ns),
+        "rejected_write_return_overruns": sum(item > deadline_ns for item in rejected_write_ns),
         "receipt_check": receipt_check,
         "release_jitter": latency((acquired - planned for _, planned, acquired, _ in journal.values()), len(journal)),
         "acquired_to_decision": latency(selection_ns, accepted),
@@ -265,7 +279,7 @@ def main():
             continue
         deliberate_shutdown = (run is live and not run["interrupted"] and
                                run["receipt_check"]["receiver"] == "pass" and run["write_accepted"] == 20 and
-                               not any(run[key] for key in ("received_late", "decision_overruns", "write_return_overruns")))
+                               not any(run[key] for key in OVERRUN_FIELDS))
         if deliberate_shutdown and scenario == "malformed":
             deliberate_shutdown = (run["input_error_observed"] and run["input_error"] == "live_range_sequence"
                                    and run["broker_accepted"] == run["selected"] == 20
@@ -369,8 +383,7 @@ def main():
         run and (run is restart or scenario not in expected_inconclusive) and
         run["receipt_check"]["status"] == "inconclusive" for run in (live, restart)
     )
-    timing_overrun = any(run and (run["received_late"] or run["decision_overruns"] or run["write_return_overruns"])
-                         for run in (live, restart))
+    timing_overrun = any(run and any(run[key] for key in OVERRUN_FIELDS) for run in (live, restart))
     result = {
         "source_sha": source_sha,
         "target": (directory / "uname.txt").read_text().strip(),
