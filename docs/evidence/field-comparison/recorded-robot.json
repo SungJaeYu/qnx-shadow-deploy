@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "verdict": "eligible",
+  "broker_verdict": "eligible",
+  "incumbent": {
+    "generation": 0,
+    "label": "baseline",
+    "object": "generation-0"
+  },
+  "backend": "host-posix-pipes",
+  "contract": "ego-motion-v1",
+  "decision_deadline_ms": 65,
+  "eligible_sequences": [
+    12
+  ],
+  "candidate_samples_observed": 54,
+  "skipped_nominal_slots": 11,
+  "delivery_status": "pass",
+  "requested_outputs": 60,
+  "acquired_inputs": 60,
+  "incumbent_receipts": 60,
+  "late_receipts": 0,
+  "missing_outputs": 0,
+  "first_failure": null,
+  "field_rules_source": "recorded",
+  "field_rules": {
+    "contract": "ego-motion-v1",
+    "payload_bytes": 21,
+    "presence_byte": 16,
+    "float64_le": [
+      {
+        "field": "forward_speed",
+        "unit": "m/s",
+        "offset": 0,
+        "mask": 1,
+        "max_input_residual": 2.0
+      },
+      {
+        "field": "up_angular_rate",
+        "unit": "rad/s",
+        "offset": 8,
+        "mask": 2,
+        "max_input_residual": 0.35
+      }
+    ]
+  },
+  "type": "comparison_report",
+  "lines": [
+    "ego-motion-v1: eligible",
+    "Incumbent receipts 60/60, 0 late, 0 missing (deadline 65 ms).",
+    "Candidate observations 54. Eligible at [12]. Skipped nominal slots 11.",
+    "Acquired 60 inputs. Planned: 60."
+  ]
+}

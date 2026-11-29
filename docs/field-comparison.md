@@ -13,11 +13,12 @@ cmake --install build-motion --prefix "$PWD/motion-kit"
 
 # team.csv has header source_ns,forward_mps,up_rate_radps
 python3 motion-kit/host/encode_trace.py csv team.csv > motion.csv
-sh motion-kit/bin/compare.sh motion.csv capture
-python3 motion-kit/host/comparison_report.py capture --fields motion-kit/host/motion-fields.json
+python3 motion-kit/host/compare.py motion.csv capture
 ```
 
-The capture directory must be new. Exit 0 from the runner means recording completed. The report exits 0 for eligible, 1 for rejected, and 2 for insufficient or incomplete evidence. Add `--json > comparison.json` to the report command and open the file in the Workbench under **Run evidence** for the same verdict. An incomplete receipt file prevents a passing report. The target needs the native binaries, a writable directory, POSIX shell utilities, and FIFO support. Python runs on the analysis host.
+Open `capture/comparison.json` in the Workbench under **Run evidence**. The host command prints the same verdict, writes the report and preserves the broker recording and independent receiver log in `capture/raw/`. Use a new directory for each run. Existing results are preserved. Exit codes are 0 for eligible, 1 for rejected and 2 for incomplete, insufficient or invalid evidence. A missing receiver record prevents a passing verdict.
+
+To inspect individual samples, open `telemetry.jsonl` in the same file picker. The native recording view opens at the first failure or eligibility event and shows input, incumbent and candidate fields for the selected sample. Independent delivery requires the receiver log. Capture-only instructions for a QNX target are below.
 
 ## Import measured data
 
@@ -31,8 +32,8 @@ tar -xzf 2012-01-08_sen.tar.gz 2012-01-08/wheels.csv 2012-01-08/ms25.csv
 python3 motion-kit/host/encode_trace.py nclt 2012-01-08/wheels.csv \
   --imu 2012-01-08/ms25.csv --start 15000 --count 60 > robot.csv
 
-sh motion-kit/bin/compare.sh car.csv car-capture
-sh motion-kit/bin/compare.sh robot.csv robot-capture
+python3 motion-kit/host/compare.py car.csv car-capture
+python3 motion-kit/host/compare.py robot.csv robot-capture
 ```
 
 | Source | Forward speed in m/s | Angular rate in rad/s | Alignment |
@@ -47,7 +48,7 @@ NCLT emits the first real wheel sample at least 100 ms after the previous retain
 
 Copy `examples/ego_motion` into your project and configure with `-DSHADOWDEPLOY_SOURCE=/absolute/path/to/qnx-shadow-deploy`. Replace `update()` in the worker or pass separate `-DMOTION_INCUMBENT_SOURCE=...` and `-DMOTION_CANDIDATE_SOURCE=...` files. The worker wrapper handles IPC. The application-owned adapter validates samples, outputs and handoff continuity. For a different schema update the contract ID, sizes, manifest arguments and host field dictionary together.
 
-The `ego-motion-v1` input and output are each 21 bytes. Offsets 0 and 8 contain little-endian binary64 speed and angular rate. Byte 16 contains the presence bits, 1 for speed and 2 for rate. Offset 17 holds a little-endian uint32 angular-rate age in microseconds. A missing channel is encoded as zero with its bit cleared. The adapter rejects a completely empty measurement, values outside the configured physical range, and changes to the declared availability. Its trial output residual limits are 2 m/s and 0.35 rad/s relative to the same input. Set application-specific values in `adapter.cpp` and keep the host report dictionary in agreement.
+The `ego-motion-v1` input and output are each 21 bytes. Offsets 0 and 8 contain little-endian binary64 speed and angular rate. Byte 16 contains the presence bits, 1 for speed and 2 for rate. Offset 17 holds a little-endian uint32 angular-rate age in microseconds. A missing channel is encoded as zero with its bit cleared. The adapter rejects a completely empty measurement, values outside the configured physical range, and changes to the declared availability. Its trial output residual limits are 2 m/s and 0.35 rad/s relative to the same input. Edit the residual limits in `motion-fields.json` and rebuild. The broker uses those values to check the candidate and writes the dictionary into run metadata. The report uses the captured rules. When examining older captures, you can supply `--fields PATH`. The report labels those limits as externally supplied. A dictionary that conflicts with a recorded snapshot makes the comparison inconclusive.
 
 For live trials, subscribe to a read-only copy of an already decoded input, convert to local monotonic acquisition time with a defined clock mapping, and send this packet using `shadow_application_write` to `--application-fd`. Wire `--output-fd` to the independent diagnostic receiver. The vehicle or robot's existing operational output wiring stays under its own service. The bench supplies a monitor and sink, with the stack-specific CAN decoding and ROS subscription owned by the application. One single-channel service can use [the scalar application profile](application-contracts.md) and a CSV header such as `source_ns,enclosure_temperature[degC]` with `deployment=observe`. Run `examples/run_comparison.sh BROKER RECEIVER PROFILE INCUMBENT CANDIDATE_MANIFEST CSV NEW_DIRECTORY` for either contract.
 
@@ -64,7 +65,7 @@ cmake --build build-motion-qnx --parallel 2
 cmake --install build-motion-qnx --prefix "$PWD/motion-kit-qnx"
 ```
 
-Copy that kit and the prepared CSV to a target with the matching OS, architecture and runtime libraries. Run `sh motion-kit-qnx/bin/compare.sh car.csv car-capture`. Copy the whole capture back to the host for the report. The current field evidence covers the Linux host. The QNX guest and Pi repeat runs are tracked in [#56](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/56) and [#57](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/57).
+Copy that kit and the prepared CSV to a target with the matching OS, architecture and runtime libraries. Run `sh motion-kit-qnx/bin/compare.sh car.csv car-capture`. Exit 0 from this shell command means capture completed. Copy the whole capture back and run `python3 motion-kit-qnx/host/comparison_report.py car-capture --json > car-comparison.json` on the analysis host. The target needs POSIX shell utilities and FIFO support. Python runs on the host. The current field evidence covers the Linux host. The QNX guest and Pi repeat runs are tracked in [#56](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/56) and [#57](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/57).
 
 ## Import a team's decoded CAN capture or ROS 2 bag
 
@@ -84,8 +85,7 @@ For ROS 2, install the optional reader into a host Python 3.10+ environment and 
 python3 -m pip install 'rosbags==0.11.0'
 python3 motion-kit/host/stack_trace.py ros2 recording --odom-topic /odom --imu-topic /imu/body \
   --body-frame base_link --count 60 > robot.csv
-sh motion-kit/bin/compare.sh robot.csv robot-capture
-python3 motion-kit/host/comparison_report.py robot-capture --fields motion-kit/host/motion-fields.json
+python3 motion-kit/host/compare.py robot.csv robot-capture
 ```
 
 `tests/motion_input_adapters.py` exercises CAN unit conversion, equal-time updates, stale sensors and timestamp errors. With the optional reader installed it writes and reads a ROS 2 SQLite/CDR bag with deliberately reordered recorder timestamps, a frame mismatch and missing IMU measurements.

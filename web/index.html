@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ShadowDeploy | Deployment workbench</title>
   <link rel="stylesheet" href="/styles.css">
+  <script src="/comparison.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -31,7 +32,7 @@
       <p id="description" class="hint"></p>
       <button id="watch-board" type="button">Watch board stream</button>
       <p id="board-status" class="hint" aria-live="polite" hidden></p>
-      <div class="contract">
+      <div id="demo-contract" class="contract">
         <h2>Output contract</h2>
         <dl><div><dt>Decision deadline</dt><dd id="deadline">10 ms</dd></div>
         <div><dt>Position range</dt><dd>±1,000 m</dd></div>
@@ -41,11 +42,28 @@
       </div>
       <div class="recording"><h2>Run evidence</h2><p>Open a run recording or a verified comparison report.</p>
         <button id="download" disabled>Download JSONL</button>
-        <label class="file-label" for="recording">Open a recording</label><input id="recording" type="file" accept=".jsonl,.ndjson,.json">
+        <label class="file-label" for="recording">Open recording or report</label><input id="recording" type="file" accept=".jsonl,.ndjson,.json">
       </div>
     </aside>
     <section class="workspace" aria-label="Runtime observations">
-      <pre id="comparison-result" aria-live="polite" hidden></pre>
+      <section id="comparison-result" aria-label="Comparison evidence" hidden>
+        <div class="workspace-head"><div><h2 id="comparison-title">Comparison</h2><p id="evidence-origin"></p></div>
+          <strong id="comparison-verdict" class="phase" aria-live="polite"></strong></div>
+        <dl id="evidence-metrics" class="evidence-metrics"></dl>
+        <section class="evidence-detail">
+          <h3 id="sample-heading">Decision details</h3>
+          <p id="decision-summary"></p>
+          <div id="sample-picker" hidden><label for="sample-index">Inspect recorded sample</label>
+            <input type="number" id="sample-index" min="1" step="1"></div>
+          <p id="sample-detail"></p>
+          <div class="field-scroll"><table id="field-table" hidden>
+            <caption>Input and worker outputs at the selected sample</caption>
+            <thead><tr><th>Field</th><th>Input</th><th>Incumbent</th><th>Candidate</th><th>Absolute difference from input</th><th>Limit</th></tr></thead>
+            <tbody id="field-rows"></tbody></table></div>
+          <p id="rule-source"></p>
+        </section>
+      </section>
+      <div id="demo-workspace">
       <div class="workspace-head"><div><h2>One output. Two versions.</h2><p id="backend">Start a run to inspect the execution backend.</p></div><span id="phase" class="phase">Idle</span></div>
       <div class="versions">
         <article class="version baseline"><div><h3>Baseline <span>v1</span></h3><strong id="baseline-role">Waiting</strong></div><p id="baseline-check">No samples received</p></article>
@@ -69,6 +87,7 @@
       </section>
       <section class="events"><div class="events-heading"><h3>Deployment decisions</h3><span id="sample-count">0 samples</span></div><ol id="events" aria-live="polite"><li class="placeholder">Decisions will appear here with their input sequence and reason.</li></ol></section>
       <p class="footnote">Host runs validate behavior. QNX execution and target timing require separate evidence. The fallback window ends when the candidate is committed.</p>
+      </div>
       <p id="error" class="error" role="alert" hidden></p>
     </section>
   </main>

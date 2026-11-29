@@ -1,0 +1,7 @@
+#pragma once
+
+namespace motion {
+constexpr double speed_residual_limit = @forward_speed_limit@;
+constexpr double rate_residual_limit = @up_angular_rate_limit@;
+constexpr char field_rules_json[] = R"fieldrules(@compact_rules@)fieldrules";
+}

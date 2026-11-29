@@ -139,3 +139,35 @@ assert.equal(evaluate("candidateValue(samples[0])"), 22.1);
 assert.throws(() => evaluate(`accept({type: "sample", sequence: 2, time_s: .16,
   truth: null, input: 22, output: 22}, true);`), /Invalid scalar sample record/);
 assert.match(document.getElementById("chart")["aria-label"], /enclosure temperature in degC/);
+
+// Use the same archived drive regression the user can open in the file picker.
+evaluate(fs.readFileSync(require("node:path").join(__dirname, "../web/comparison.js"), "utf8"));
+const archived = JSON.parse(fs.readFileSync(require("node:path").join(__dirname, "../docs/evidence/field-comparison/axis.json")));
+context.report = archived;
+evaluate("showComparisonReport(report)");
+assert.match(shown("decision-summary"), /First failure · Sequence 20.*application output rejected/);
+assert.match(shown("rule-source"), /External dictionary/);
+assert.equal(document.getElementById("demo-workspace").hidden, true);
+const metric = label => document.getElementById("evidence-metrics").children.find(pair => pair.children[0].textContent === label).children[1].textContent;
+assert.equal(metric("Incumbent receipts"), "60 / 60");
+context.meta = {type: "meta", schema: 3, application: "native-v1", contract_id: "ego-motion-v1",
+  input_size: 21, output_size: 21, backend: "host-posix-pipes", deadline_ms: 65, requested_inputs: 60,
+  field_rules: JSON.parse(fs.readFileSync(require("node:path").join(__dirname, "../examples/ego_motion/motion-fields.json")))};
+context.sample = {...archived.first_failure, type: "sample", phase: "rejected"};
+evaluate('showNativeRecording([meta, sample, {type:"summary", comparison_verdict:"rejected"}])');
+assert.match(shown("decision-summary"), /First failure · Sequence 20/);
+assert.equal(metric("Independent receipts"), "Not verified");
+assert.match(shown("rule-source"), /recorded by the broker/);
+const rateRow = document.getElementById("field-rows").children[1];
+assert.deepEqual(rateRow.children.map(cell => cell.textContent), ["up_angular_rate (rad/s)", 0.340402, 0.345579, -0.340402, 0.680804, 0.35]);
+assert.equal(rateRow.className, "exceeded");
+evaluate('showNativeRecording([{...meta, field_rules: undefined}, sample])');
+assert.equal(shown("comparison-verdict"), "incomplete");
+assert.match(shown("sample-detail"), /Input: 4b1e/);
+evaluate('showComparisonReport({...report, verdict:"incomplete", delivery_status:"fail", missing_outputs:1})');
+assert.equal(shown("comparison-verdict"), "incomplete");
+assert.equal(metric("Broker verdict"), "rejected");
+evaluate('showComparisonReport({schema:1, verdict:"incomplete", error:"Missing trace"})');
+assert.equal(shown("decision-summary"), "Missing trace");
+evaluate("reset()");
+assert.equal(document.getElementById("demo-workspace").hidden, false);

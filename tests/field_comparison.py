@@ -28,6 +28,10 @@ class FieldComparison(unittest.TestCase):
         cls.root = Path(cls.temp.name)
         app = cls.root / "customer app"
         shutil.copytree(ROOT / "examples/ego_motion", app)
+        rules = app / "motion-fields.json"
+        custom = json.loads(rules.read_text())
+        custom["float64_le"][0]["max_input_residual"] = 0.8
+        rules.write_text(json.dumps(custom))
         build = cls.root / "build"
         for args in (["-S", app, "-B", build, f"-DSHADOWDEPLOY_SOURCE={ROOT}", "-DBUILD_TESTING=OFF"],
                      ["--build", build, "--parallel", "2"], ["--install", build, "--prefix", cls.root / "install"]):
@@ -49,38 +53,57 @@ class FieldComparison(unittest.TestCase):
                 packet = struct.pack("<ddBI", speed, 0.0, 1, 0)
                 print(f"{123 + self.period_ms * 1_000_000 * i},{packet.hex()}", file=stream)
         capture = self.root / name
-        subprocess.run(["sh", self.kit / "bin/compare.sh", trace, capture], check=True, timeout=25)
-        summary = subprocess.run([sys.executable, self.kit / "host/comparison_report.py", capture, "--json", "--fields", self.kit / "host/motion-fields.json"],
-                                 text=True, capture_output=True)
+        command = [sys.executable, self.kit / "host/compare.py", trace, capture]
+        summary = subprocess.run(command, text=True, capture_output=True, timeout=25)
         self.assertEqual(summary.returncode, 1 if fault else 0, summary.stderr + summary.stdout)
-        report = json.loads(summary.stdout)
+        saved = capture / "comparison.json"
+        original = saved.read_bytes()
+        self.assertEqual(subprocess.run(command, capture_output=True).returncode, 2)
+        self.assertEqual(saved.read_bytes(), original)
+        report = json.loads(original)
+        self.assertEqual(report["field_rules_source"], "recorded")
+        reporter = [sys.executable, self.kit / "host/comparison_report.py", capture, "--json"]
+        mismatch = subprocess.run(reporter + ["--fields", ROOT / "examples/ego_motion/motion-fields.json"],
+                                  text=True, capture_output=True)
+        self.assertEqual(mismatch.returncode, 2)
+        self.assertIn("differs from the recorded", mismatch.stderr)
+        raw = capture / "raw"
         self.assertEqual(report["verdict"], "rejected" if fault else "eligible")
         self.assertEqual(report["delivery_status"], "pass")
         self.assertEqual(report["incumbent_receipts"], len(speeds))
         self.assertTrue(report["eligible_sequences"])
-        for line in (capture / "authority.receipts").read_text().splitlines():
+        for line in (raw / "authority.receipts").read_text().splitlines():
             record = json.loads(line.split(" ", 1)[1])
             self.assertEqual((record["source"], record["output_generation"]), ("baseline", 0))
         if fault:
-            self.assertEqual(report["first_failure"]["violations"][0]["limit"], 2.0)
+            self.assertEqual(report["first_failure"]["violations"][0]["limit"], 0.8)
+            self.assertLess(report["first_failure"]["violations"][0]["absolute_residual"], 2.0)
             self.assertEqual(report["first_failure"]["violations"][0]["unit"], "m/s")
             self.assertEqual(report["first_failure"]["sequence"], fault)
             self.assertEqual(report["first_failure"]["recording_source_ns"], 123 + (fault - 1) * self.period_ms * 1_000_000)
-            with (capture / "authority.receipts").open("r+") as stream:
+            with (raw / "authority.receipts").open("r+") as stream:
                 data = stream.readlines()
                 stream.seek(0)
                 stream.writelines(data[:-1])
                 stream.truncate()
-            rerun = subprocess.run([sys.executable, self.kit / "host/comparison_report.py", capture, "--json", "--fields", self.kit / "host/motion-fields.json"],
+            rerun = subprocess.run(reporter,
                                    text=True, capture_output=True)
             self.assertEqual(rerun.returncode, 2)
             self.assertEqual(json.loads(rerun.stdout)["verdict"], "incomplete")
 
+    def test_invalid_trace_saved_inconclusive(self):
+        capture = self.root / "invalid"
+        run = subprocess.run([sys.executable, self.kit / "host/compare.py", self.root / "missing.csv", capture],
+                             text=True, capture_output=True)
+        self.assertEqual(run.returncode, 2)
+        report = json.loads((capture / "comparison.json").read_bytes())
+        self.assertEqual(report["verdict"], "incomplete")
+        self.assertIn("Missing input file", report["error"])
+
     def test_healthy_and_late_semantic_failure(self):
         self.run_case("steady", [2.0] * 23)
-        # Keep the candidate above the application's unchanged 2 m/s residual
-        # threshold at either sample interval, with a healthy 50 ms incumbent.
-        jump = 40.0 if self.period_ms == 500 else 12.0
+        # Residual is about 1.3 m/s on either host, between the custom and shipped limits.
+        jump = 18.0 if self.period_ms == 500 else 4.2
         self.run_case("jump", [2.0] * 19 + [jump] * 5, fault=20)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux pthread interposition")

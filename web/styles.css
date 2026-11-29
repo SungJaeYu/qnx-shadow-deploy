@@ -576,7 +576,7 @@ li small {
   .hint {
     min-height:0;
   }
-  .contract,.recording {
+  .contract {
     display:none;
   }
   .workspace {
@@ -604,3 +604,26 @@ li small {
     font-size:11px;
   }
 }
+
+[hidden] { display:none !important; }
+.evidence-metrics {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(160px,1fr));
+  gap:16px 20px;
+  border-block:1px solid var(--line);
+  padding:18px 0;
+}
+.evidence-metrics div { display:block; margin:0; }
+.evidence-metrics dd { margin-top:6px; font-size:17px; font-weight:650; overflow-wrap:anywhere; }
+.evidence-detail { margin-top:24px; }
+.evidence-detail p { line-height:1.6; overflow-wrap:anywhere; }
+#sample-picker input { max-width:8em; padding:5px; }
+.field-scroll { overflow-x:auto; }
+#field-table { width:100%; border-collapse:collapse; font-size:14px; }
+#field-table caption { text-align:left; padding:14px 0; font-weight:600; }
+#field-table th, #field-table td { padding:10px; text-align:right; border-bottom:1px solid var(--line); font-variant-numeric:tabular-nums; }
+#field-table th:first-child, #field-table td:first-child { text-align:left; }
+#field-table tr.exceeded { background:#fff1df; }
+#rule-source { color:var(--muted); font-size:13px; }
+#comparison-verdict[data-state="eligible"] { color:#145b43; background:#dff2e9; }
+#comparison-verdict[data-state="rejected"] { color:#863508; background:#ffead4; }
