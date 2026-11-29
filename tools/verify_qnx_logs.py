@@ -65,7 +65,9 @@ def validate_continuity(meta, summary, ticks):
               "incomplete continuity schema")
         return False
     requested = meta["requested_inputs"]
-    check(type(requested) is int and 1 <= requested <= 1_000_000 and len(ticks) <= requested,
+    resident = meta.get("run_until_stopped") is True
+    check((resident and requested is None and summary.get("run_until_stopped") is True) or
+          (not resident and type(requested) is int and 1 <= requested <= 1_000_000 and len(ticks) <= requested),
           "invalid requested input count")
     period_ms = meta["period_ms"]
     check(type(period_ms) is int and 1 <= period_ms <= 1000, "invalid continuity period")
@@ -138,7 +140,7 @@ def validate_continuity(meta, summary, ticks):
     check(all(value > 0 for value in selected_intervals), "out-of-order selections")
     fields(summary, {
         "requested_inputs": requested, "acquired_inputs": len(ticks),
-        "unprocessed_inputs": requested - len(ticks), "selected_outputs": summary["outputs"],
+        "unprocessed_inputs": None if resident else requested - len(ticks), "selected_outputs": summary["outputs"],
         "missing_selected_outputs": summary["missing_outputs"],
         "decision_deadline_misses": summary["publication_misses"],
         "initial_unoccupied_slots": initial, "skipped_nominal_slots": skipped,

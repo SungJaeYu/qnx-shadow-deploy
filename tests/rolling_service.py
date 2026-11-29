@@ -45,7 +45,7 @@ class RollingService(unittest.TestCase):
     def command(self, *options):
         return [str(BUILD / "shadow-demo"), "--worker", str(BUILD / "shadow-worker"),
                 "--config", str(self.config), "--control-socket", str(self.endpoint),
-                "--samples", "240", "--period-ms", "100", "--deadline-ms", "75",
+                *([] if "--until-stopped" in options else ["--samples", "240"]), "--period-ms", "100", "--deadline-ms", "75",
                 "--qualify", "2", "--probation", "10", *options]
 
     def start(self, *options, control_stdin=False, env=None):
@@ -108,6 +108,20 @@ class RollingService(unittest.TestCase):
                 self.assertEqual(observed, expected)
                 return
             time.sleep(0.01)
+
+    def test_resident_rolling_commit_and_shutdown(self):
+        self.config.write_text("deployment=continuous\n")
+        process = self.start("--until-stopped")
+        selected = self.result(self.manifest("resident", artifact="resident-v2"), 0)
+        self.assertEqual(self.current(), selected["incumbent"])
+        self.stop(process)
+        self.assertEqual(process.returncode, 130)
+        self.assertFalse(self.endpoint.exists())
+        rows = [json.loads(line) for line in self.log.read_text().splitlines()]
+        self.assertTrue(rows[0]["run_until_stopped"])
+        self.assertIsNone(rows[-1]["requested_inputs"])
+        self.assertIsNone(rows[-1]["unprocessed_inputs"])
+        self.assertEqual(rows[-1]["selected_outputs"], rows[-1]["acquired_inputs"])
 
     def test_legacy_socket_uses_no_sidecar_and_refuses_rolling_contender(self):
         self.config.write_text("deployment=single\n")

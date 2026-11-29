@@ -247,7 +247,7 @@ private:
     std::ostringstream record_;
 public:
     std::ostream& stream;
-    unsigned dropped = 0;
+    std::uint64_t dropped = 0;
 private:
     bool split_;
     bool disabled_;
@@ -604,11 +604,12 @@ int main(int argc, char** argv) {
         int output_fd = -1, live_range_fd = -1, application_fd = -1;
         unsigned stage_at = 20;
         unsigned samples = 180;
+        bool samples_set = false, until_stopped = false;
         std::optional<unsigned> period_override, deadline_override, qualify_override, probation_override;
         for (int i = 1; i < argc; ++i) {
             const std::string option = argv[i];
             if (option == "--help") {
-                std::cout << "Usage: shadow-demo [--worker PATH] [--scenario NAME] [--samples N]\n"
+                std::cout << "Usage: shadow-demo [--worker PATH] [--scenario NAME] [--samples N | --until-stopped]\n"
                              "  --inspect-trace PROFILE CSV | --replay-trace PROFILE CSV READY_FILE\n"
                              "  [--config PATH] (load service settings before CLI overrides)\n"
                              "  [--initialize-state] (durable mode, create a new state directory)\n"
@@ -631,6 +632,7 @@ int main(int argc, char** argv) {
             if (option == "--initialize-state") { initialize_state = true; continue; }
             if (option == "--qnx-guest-profile") { qnx_guest_profile = true; continue; }
             if (option == "--no-telemetry") { no_telemetry = true; continue; }
+            if (option == "--until-stopped") { until_stopped = true; continue; }
             if (option == "--phase-timing") { phase_timing = true; continue; }
             if (option == "--control-stdin") { control_stdin = true; continue; }
             if (i + 1 >= argc) throw std::invalid_argument("Missing option value");
@@ -665,7 +667,9 @@ int main(int argc, char** argv) {
                 application_fd = static_cast<int>(number(argument));
                 if (application_fd <= STDERR_FILENO)
                     throw std::invalid_argument("--application-fd requires an integer descriptor above 2");
-            } else if (option == "--samples") samples = number(argument);
+            } else if (option == "--samples") {
+                samples = number(argument); samples_set = true;
+            }
             else if (option == "--period-ms") period_override = number(argument);
             else if (option == "--deadline-ms") deadline_override = number(argument);
             else if (option == "--qualify") qualify_override = number(argument);
@@ -674,6 +678,9 @@ int main(int argc, char** argv) {
         }
         if (qnx_guest_profile) validate_qnx_guest_profile();
         const auto candidate_launch = qnx_guest_profile ? WorkerLaunch::qnx_guest_candidate : WorkerLaunch::standard;
+        if (until_stopped && (samples_set || !trace_path.empty()))
+            throw std::invalid_argument("--until-stopped conflicts with --samples and finite --sensor-trace");
+        const auto requested_json = until_stopped ? std::string("null") : std::to_string(samples);
         const bool split_output = output_fd != -1;
         if (split_output) {
             std::signal(SIGPIPE, SIG_IGN);
@@ -705,7 +712,7 @@ int main(int argc, char** argv) {
         contract.qualification_samples = qualify; contract.probation_samples = probation;
         const bool live = control_stdin || !manifest.empty() || !control_socket.empty();
         if (live && scenario_set) throw std::invalid_argument("Live deployment and scenario modes are separate");
-        if (!manifest.empty() && (!stage_at || stage_at >= samples))
+        if (!manifest.empty() && (!stage_at || (!until_stopped && stage_at >= samples)))
             throw std::invalid_argument("Require 0 < stage-at < samples");
         Supervisor supervisor(contract, !live, durable);
         std::string candidate_mode = "good", baseline_mode = "baseline";
@@ -772,7 +779,7 @@ int main(int argc, char** argv) {
         std::signal(SIGPIPE, SIG_IGN);
         std::signal(SIGINT, stop); std::signal(SIGTERM, stop);
         // Keep records alive until both dispatch threads have joined, including on exceptions.
-        std::vector<PhaseTiming> phase_records(phase_timing ? std::min(samples, phase_timing_capacity) : 0);
+        std::vector<PhaseTiming> phase_records(phase_timing ? (until_stopped ? phase_timing_capacity : std::min(samples, phase_timing_capacity)) : 0);
         StoredArtifact incumbent{{0, "baseline", "generation-0"}, worker, baseline_mode, {},
                                  app.id.empty() ? fault_after : 0, WorkerLaunch::standard, app.stamp()};
         if (!app.id.empty()) {
@@ -821,7 +828,7 @@ int main(int argc, char** argv) {
         unsigned hook_exit_code = 0;
         std::string hook_result;
         bool admitted_this_sample = false;
-        const auto begin_stage = [&](const std::string& path, unsigned after_sequence) {
+        const auto begin_stage = [&](const std::string& path, std::uint64_t after_sequence) {
             // An asynchronous preparation failure can reach rejected before step()
             // reports the terminal decision. Reserve the generation until that reply.
             if (admitted_this_sample || (control && control->awaiting_result()) || stager || candidate || writer || retiring.valid() ||
@@ -867,10 +874,10 @@ int main(int argc, char** argv) {
                                   rolling ? &staging_artifact.identity : nullptr, producer_run_id);
         };
         const char* delivery_error = nullptr;
-        unsigned delivered_outputs = 0;
-        unsigned shadow_qualification_omissions = 0;
-        unsigned last_selected_sequence = 0;
-        unsigned last_delivered_sequence = 0;
+        std::uint64_t delivered_outputs = 0;
+        std::uint64_t shadow_qualification_omissions = 0;
+        std::uint64_t last_selected_sequence = 0;
+        std::uint64_t last_delivered_sequence = 0;
         out << std::setprecision(10);
         out << "{\"type\":\"meta\",\"schema\":" << (app.id.empty() ? (live ? 2 : 1) : 3) << ",\"backend\":\"" << WorkerProcess::backend()
                   << "\",\"scenario\":\"" << scenario << "\",\"baseline_pid\":" << baseline->pid()
@@ -895,7 +902,8 @@ int main(int argc, char** argv) {
                 << ",\"residual_excess_samples\":" << contract.residual_excess_samples;
         }
         out << ",\"producer_run_id\":\"" << producer_run_id << "\"";
-        out << ",\"requested_inputs\":" << samples
+        if (until_stopped) out << ",\"run_until_stopped\":true";
+        out << ",\"requested_inputs\":" << requested_json
             << ",\"release_policy\":\"" << (external_input ? "acquisition-relative" : "guarded-fixed-grid") << '\"';
         if (!external_input) {
             out << ",\"guarded_release_proof\":1";
@@ -915,9 +923,9 @@ int main(int argc, char** argv) {
         auto next_release = start;
         auto previous_work_completed_ns = start;
         ServiceContinuity continuity(start, contract.period_ns);
-        unsigned worker_retirement_samples = 0;
+        std::uint64_t worker_retirement_samples = 0;
         std::uint64_t max_worker_retirement_ns = 0;
-        for (unsigned i = 1; i <= samples && !interrupted; ++i) {
+        for (std::uint64_t i = 1; !interrupted && (until_stopped || i <= samples); ++i) {
             admitted_this_sample = false;
 #ifdef __APPLE__
             auto now = monotonic_ns();
@@ -1265,11 +1273,11 @@ int main(int argc, char** argv) {
                   << ",\"missing_outputs\":" << missing
                   << ",\"publication_misses\":" << continuity.decision_deadline_misses
                   << ",\"interrupted\":" << (interrupted ? "true" : "false")
-                  << ",\"requested_inputs\":" << samples
+                  << ",\"requested_inputs\":" << requested_json
                   << ",\"acquired_inputs\":" << continuity.acquired
                   << ",\"selected_outputs\":" << continuity.selected
                   << ",\"missing_selected_outputs\":" << missing
-                  << ",\"unprocessed_inputs\":" << samples - continuity.acquired
+                  << ",\"unprocessed_inputs\":" << (until_stopped ? "null" : std::to_string(samples - continuity.acquired))
                   << ",\"decision_deadline_misses\":" << continuity.decision_deadline_misses
                   << ",\"initial_unoccupied_slots\":" << continuity.initial_unoccupied_slots
                   << ",\"skipped_nominal_slots\":" << continuity.skipped_slots
@@ -1309,11 +1317,12 @@ int main(int argc, char** argv) {
             artifact_json(out, &incumbent.identity);
         }
         if (observe) {
-            const char* verdict = supervisor.phase() == Phase::failed || interrupted ? "incomplete" :
+            const char* verdict = supervisor.phase() == Phase::failed || (interrupted && !until_stopped) ? "incomplete" :
                 supervisor.phase() == Phase::rejected ? "rejected" :
                 supervisor.comparison_eligible() ? "eligible" : "insufficient_evidence";
             out << ",\"comparison_verdict\":\"" << verdict << '"';
         }
+        if (until_stopped) out << ",\"run_until_stopped\":true";
         if (external_input) {
             out << ",\"input_error\":";
             if (input_error) json_string(out, input_error); else out << "null";

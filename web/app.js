@@ -25,10 +25,15 @@ const selectedValue = row => scalarRecording() ? row.output?.value ?? null : row
 const candidateValue = row => (scalarRecording() ? row.candidate?.value : row.candidate?.position) ?? null;
 const formatMetric = (value, unit) => Number.isFinite(value) ? `${value.toFixed(2)} ${unit}` : "—";
 function showContinuity(latest, summary) {
-  const hasSummary = Number.isFinite(summary?.requested_inputs);
-  $("continuity-counts").textContent = hasSummary
-    ? `${summary.acquired_inputs} / ${summary.requested_inputs} acquired · ${summary.selected_outputs} selected · ${summary.missing_selected_outputs} missing · ${summary.unprocessed_inputs} unprocessed`
-    : Number.isFinite(latest?.nominal_slot) ? "Run totals pending summary" : "Unavailable";
+  const resident = summary?.run_until_stopped === true;
+  const hasSummary = resident || Number.isFinite(summary?.requested_inputs);
+  let counts = Number.isFinite(latest?.nominal_slot) ? "Run totals pending summary" : "Unavailable";
+  if (hasSummary) {
+    const scope = resident ? `${summary.acquired_inputs} acquired` : `${summary.acquired_inputs} / ${summary.requested_inputs} acquired`;
+    const tail = resident ? "resident service" : `${summary.unprocessed_inputs} unprocessed`;
+    counts = `${scope} · ${summary.selected_outputs} selected · ${summary.missing_selected_outputs} missing · ${tail}`;
+  }
+  $("continuity-counts").textContent = counts;
   const interval = (last, max) => Number.isFinite(last) || Number.isFinite(max)
     ? `${formatMetric(last, "ms")} / ${formatMetric(max, "ms")}` : "—";
   $("continuity-acquisition").textContent = interval(latest?.acquisition_interval_ms, summary?.max_acquisition_interval_ms);

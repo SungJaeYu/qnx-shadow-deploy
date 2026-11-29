@@ -8,6 +8,7 @@ import uuid
 MAX_FRAME_BYTES = 8192
 RING_SIZE = 256
 MAX_SEQUENCE = 1_000_000
+MAX_BROWSER_SEQUENCE = 2**53 - 1  # Largest exact integer in the browser JSON consumer.
 
 
 def frames(stream):
@@ -38,8 +39,8 @@ def finite_float(text):
     return value
 
 
-def integer(value, minimum=0):
-    return type(value) is int and minimum <= value <= MAX_SEQUENCE
+def integer(value, minimum=0, maximum=MAX_SEQUENCE):
+    return type(value) is int and minimum <= value <= maximum
 
 
 def finite_number(value):
@@ -59,8 +60,8 @@ def valid_meta(row):
                     ("baseline_pid", "candidate_pid", "deadline_ms", "qualification_samples", "probation_samples")))
 
 
-def valid_sample(row):
-    return (integer(row.get("sequence"), 1) and finite_number(row.get("time_s")) and row["time_s"] >= 0
+def valid_sample(row, maximum=MAX_SEQUENCE):
+    return (integer(row.get("sequence"), 1, maximum) and finite_number(row.get("time_s")) and row["time_s"] >= 0
             and finite_number(row.get("input")) and "truth" in row
             and (row["truth"] is None or finite_number(row["truth"]))
             and (row.get("output") is None or finite_number(row["output"]))
@@ -116,18 +117,19 @@ class BoardRelay:
 
     def _append(self, row):
         kind = row.get("type")
+        maximum = MAX_BROWSER_SEQUENCE if self.meta.get("run_until_stopped") is True else MAX_SEQUENCE
         if kind == "sample":
-            if not valid_sample(row) or row["sequence"] <= self.sequence:
+            if not valid_sample(row, maximum) or row["sequence"] <= self.sequence:
                 return False
             sequence = row["sequence"]
             self.sequence_gaps += sequence - self.sequence - 1
             self.sequence = sequence
         elif kind == "deployment":
-            if (not integer(row.get("after_sequence")) or not integer(row.get("generation", 0))
+            if (not integer(row.get("after_sequence"), maximum=maximum) or not integer(row.get("generation", 0), maximum=maximum)
                     or not finite_number(row.get("candidate_pid", -1)) or not has_strings(row, "event", "reason")):
                 return False
         elif kind == "summary":
-            if not integer(row.get("samples")) or row["samples"] < self.sequence:
+            if not integer(row.get("samples"), maximum=maximum) or row["samples"] < self.sequence:
                 return False
             self.sequence_gaps += row["samples"] - self.sequence
             self.complete = True
