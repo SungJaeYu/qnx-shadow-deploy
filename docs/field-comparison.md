@@ -65,3 +65,27 @@ cmake --install build-motion-qnx --prefix "$PWD/motion-kit-qnx"
 ```
 
 Copy that kit and the prepared CSV to a target with the matching OS, architecture and runtime libraries. Run `sh motion-kit-qnx/bin/compare.sh car.csv car-capture`. Copy the whole capture back to the host for the report. The current field evidence covers the Linux host. The QNX guest and Pi repeat runs are tracked in [#56](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/56) and [#57](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/57).
+
+## Import a team's decoded CAN capture or ROS 2 bag
+
+The host adapters feed the same motion kit. Both retain the speed observation timestamp and attach the most recent available angular rate from at or before that tick. The payload carries its age. After 30 ms without a fresh rate, the rate presence bit clears. Gaps between retained speed observations remain visible on replay.
+
+For CAN, export a long-format CSV from the team's DBC decoder. Each row needs an integer timestamp, signal name and decoded numeric value. Supply the source time unit, actual signal names, decoded units and the sign mapping for positive rotation about the chosen up axis. The example command converts clockwise-positive angular rate to the chosen up-axis convention. A vehicle-speed magnitude signal requires a separate direction source if reverse motion matters.
+
+```sh
+python3 motion-kit/host/stack_trace.py can decoded.csv --time-field timestamp_us --time-unit us \
+  --speed-signal VehicleForwardSpeed --speed-unit km/h \
+  --rate-signal YawRateClockwise --rate-unit deg/s --rate-sign -1 > car.csv
+```
+
+For ROS 2, install the optional reader into a host Python 3.10+ environment and pass the recorded bag directory. Odometry uses the forward component of twist in its child frame. The IMU rate must be expressed in an axis aligned with the chosen up direction. Declare a calibrated signed axis for an axis-aligned mount. For an arbitrary 3D mounting rotation, transform the input into the body frame upstream. Header stamps on both topics must share a clock and advance within each stream. The reader uses header time for the join even if recorder arrival order differs. A gyro with unavailable angular-velocity covariance is marked absent. [Reader documentation](https://ternaris.gitlab.io/rosbags/topics/highlevel.html)
+
+```sh
+python3 -m pip install 'rosbags==0.11.0'
+python3 motion-kit/host/stack_trace.py ros2 recording --odom-topic /odom --imu-topic /imu/body \
+  --body-frame base_link --count 60 > robot.csv
+sh motion-kit/bin/compare.sh robot.csv robot-capture
+python3 motion-kit/host/comparison_report.py robot-capture --fields motion-kit/host/motion-fields.json
+```
+
+`tests/motion_input_adapters.py` exercises CAN unit conversion, equal-time updates, stale sensors and timestamp errors. With the optional reader installed it writes and reads a ROS 2 SQLite/CDR bag with deliberately reordered recorder timestamps, a frame mismatch and missing IMU measurements.
