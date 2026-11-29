@@ -16,7 +16,9 @@ def jsonl(path, rows):
     path.write_text("".join(json.dumps(row, separators=(",", ":")) + "\n" for row in rows))
 
 
-def fixture(directory, case, omit_phases=(), tamper_receipt=False, late=False, interrupted=False):
+def fixture(directory, case, omit_phases=(), tamper_receipt=False, late=False, interrupted=False,
+            skip_counts=None, has_summary=True, control_args=(1, 2), event_generation=1,
+            delay_reason="deadline_exceeded", delay_event="candidate_rejected"):
     live = directory / "live"
     live.mkdir(parents=True)
     reader_loss = case == "reader-loss"
@@ -31,8 +33,14 @@ def fixture(directory, case, omit_phases=(), tamper_receipt=False, late=False, i
                       "receiver": 0, "telemetry": 0, "control": 0}.items():
         (live / f"{job}.status").write_text(f"{code}\n")
     if not reader_loss:
-        (live / "v2.status").write_text("0\n")
-        jsonl(live / "v2.result", [{"outcome": "committed"}])
+        if case == "delay":
+            attempt_generation, exit_code = control_args
+            (live / "v2.status").write_text(f"{exit_code}\n")
+            jsonl(live / "v2.result", [{"outcome": "rejected", "generation": attempt_generation,
+                                       "reason": delay_reason}])
+        else:
+            (live / "v2.status").write_text("0\n")
+            jsonl(live / "v2.result", [{"outcome": "committed"}])
     rows = [{"type": "meta", "requested_inputs": planned, "deadline_ms": 30, "period_ms": 50,
              "deployment": "continuous", "producer_run_id": "test-run", "input_source": "live-range-mm"}]
     phases, receipts, acquisitions = [], [], []
@@ -41,7 +49,7 @@ def fixture(directory, case, omit_phases=(), tamper_receipt=False, late=False, i
         offset = (seq - 1) * PERIOD
         stamp = ORIGIN + offset
         delivered = seq <= received
-        generation = int(seq == 2 and not reader_loss)
+        generation = int(seq == 2 and not reader_loss and case != "delay")
         artifact = {"label": "range-v2" if generation else "baseline", "generation": generation,
                     "object": "generation-1" if generation else "baseline"}
         acquisitions.append(f"{seq} {seq} {stamp} {stamp} 1\n")
@@ -50,6 +58,13 @@ def fixture(directory, case, omit_phases=(), tamper_receipt=False, late=False, i
                      "source": "candidate" if generation else "baseline", "output": 10.25,
                      "output_artifact": artifact, "output_delivered": delivered,
                      "output_delivery_error": None if delivered else error})
+        if case == "delay" and seq == 2:
+            if delay_event == "preparation_failed":
+                rows.insert(-1, {"type": "deployment", "event": delay_event, "reason": delay_reason,
+                                 "generation": event_generation, "after_sequence": 1, "replayed": 1})
+            else:
+                rows[-1].update(event=delay_event, reason=delay_reason, generation=event_generation,
+                                candidate_pid=12, baseline_pid=11)
         if seq not in omit_phases:
             phases.append({"type": "phase_timing", "sequence": seq, "acquired_ns": stamp,
                            "selected_ns": stamp + 100, "authority_write_start_ns": stamp + 200,
@@ -65,6 +80,10 @@ def fixture(directory, case, omit_phases=(), tamper_receipt=False, late=False, i
                  "delivered_outputs": received, "last_delivered_sequence": received,
                  "last_selected_sequence": acquired, "output_delivery_error": error,
                  "telemetry_records_dropped": int(saturated), "interrupted": interrupted, "timing_origin_ns": ORIGIN})
+    if skip_counts:
+        rows[-1].update(zip(("initial_unoccupied_slots", "skipped_nominal_slots"), skip_counts))
+    if not has_summary:
+        rows.pop()
     jsonl(live / "telemetry.jsonl", rows)
     jsonl(live / "broker.stderr", phases)
     (live / "authority.receipts").write_text("".join(receipts))
@@ -83,7 +102,19 @@ def run(root, name, code, timing, case="range", **changes):
 
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
-    run(root, "complete", 0, "no_overrun_observed")
+    complete = run(root, "complete", 0, "no_overrun_observed", skip_counts=(2, 7))["live"]
+    assert complete["initial_unoccupied_slots"] == 2 and complete["skipped_nominal_slots"] == 7
+    for name, has_summary in (("missing-slot-fields", True), ("missing-summary", False)):
+        live = run(root, name, 0 if has_summary else 77,
+                   "no_overrun_observed" if has_summary else "incomplete", has_summary=has_summary)["live"]
+        assert live["initial_unoccupied_slots"] is None and live["skipped_nominal_slots"] is None
+    run(root, "delay-live", 0, "no_overrun_observed", case="delay")
+    run(root, "delay-replay", 0, "no_overrun_observed", case="delay",
+        delay_reason="replay_deadline_exceeded", delay_event="preparation_failed")
+    for name, arguments in (("wrong-generation", (2, 2)), ("wrong-status", (1, 3))):
+        run(root, name, 1, "no_overrun_observed", case="delay", control_args=arguments)
+    run(root, "unrelated-timeout", 77, "no_overrun_observed", case="delay", event_generation=2)
+    run(root, "nonterminal-timeout", 77, "no_overrun_observed", case="delay", delay_event="replay_complete")
     run(root, "tampered", 1, "no_overrun_observed", tamper_receipt=True)
     run(root, "late", 1, "observed_overrun", late=True)
     for case in ("range", "saturation", "reader-loss"):

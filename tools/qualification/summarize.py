@@ -139,7 +139,7 @@ def analyze(run, profile, period, deadline, requested):
     for name in ("v2", "v3"):
         result = records(run / f"{name}.result")
         if result:
-            controls[name] = {"status": status(run / f"{name}.status"), **result[0]}
+            controls[name] = {**result[0], "status": status(run / f"{name}.status")}
     drops = summary.get("telemetry_records_dropped")
     if drops is None and (run / "broker.stderr").exists():
         for line in (run / "broker.stderr").read_text().splitlines():
@@ -188,6 +188,8 @@ def analyze(run, profile, period, deadline, requested):
         "invalid_inputs_written": [[index, wire] for index, (wire, _, _, written) in journal.items()
                                    if written and wire != index],
         "broker_accepted": accepted,
+        "initial_unoccupied_slots": summary.get("initial_unoccupied_slots"),
+        "skipped_nominal_slots": summary.get("skipped_nominal_slots"),
         "producer_written_not_accepted": None if accepted is None else written_inputs - accepted,
         "selected": summary.get("selected_outputs"),
         "write_accepted": summary.get("delivered_outputs"),
@@ -283,24 +285,33 @@ def main():
     if scenario != "malformed" and live["invalid_inputs_written"]:
         issues.append("unplanned invalid inputs written")
     control = live["controls"]
-    expected = {
-        "incompatible": ("rejected", "manifest_contract_mismatch", 2),
-        "delay": ("rejected", "deadline_exceeded", 2),
-    }
     load_status = directory / "load-status"
     load_verified = False
     if load_status.exists():
         load_verified = {"alive_before_run=yes", "alive_after_run=yes"}.issubset(load_status.read_text().splitlines())
     performance_load_unproven = int(plan["load_processes"]) > 0 and not load_verified
     needs_activation = False
-    if scenario in expected:
-        outcome, reason, code = expected[scenario]
+    if scenario in ("incompatible", "delay"):
         terminal = control.get("v2", {})
-        observed_timeout = any(row["reason"] in ("deadline_exceeded", "replay_deadline_exceeded")
-                               for row in live["deployments"] + live["transitions"])
-        if (terminal.get("outcome"), terminal.get("reason"), terminal.get("status")) != (outcome, reason, code):
-            if scenario == "incompatible" or terminal.get("outcome") != "rejected" or not observed_timeout:
-                needs_activation = True
+        reason = terminal.get("reason")
+        if scenario == "incompatible":
+            needs_activation = (terminal.get("outcome"), reason, terminal.get("status")) != (
+                "rejected", "manifest_contract_mismatch", 2
+            )
+        else:
+            if terminal and (terminal.get("outcome"), terminal.get("generation"), terminal.get("status")) != (
+                    "rejected", 1, 2):
+                issues.append("delay control response did not reject generation 1 with status 2")
+            terminal_evidence = {
+                ("candidate_rejected", "deadline_exceeded"),
+                ("candidate_rejected", "replay_deadline_exceeded"),
+                ("preparation_failed", "replay_deadline_exceeded"),
+            }
+            needs_activation = not any(
+                event["generation"] == 1 and event["reason"] == reason
+                and (event["event"], reason) in terminal_evidence
+                for event in live["deployments"] + live["transitions"]
+            )
         if set(ids.values()) != {("baseline", 0)}:
             issues.append("rejected candidate acquired authority")
     elif scenario == "reader-loss":
