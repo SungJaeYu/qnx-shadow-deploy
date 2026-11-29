@@ -41,11 +41,12 @@ bool boolean(const std::string& value) {
 }
 } // namespace
 
-Contract read_service_config(const std::string& path) {
+ServiceConfig read_service_config(const std::string& path) {
     std::ifstream input(path);
     if (!input) throw std::invalid_argument("cannot open config: " + path);
 
-    Contract contract;
+    ServiceConfig config;
+    auto& contract = config.contract;
     std::set<std::string> seen;
     std::string line;
     unsigned line_number = 0;
@@ -68,12 +69,23 @@ Contract read_service_config(const std::string& path) {
             else if (key == "residual_allowance_m") contract.residual_allowance_m = allowance_m(value);
             else if (key == "residual_excess_samples") contract.residual_excess_samples = positive_integer(value, 1000000);
             else if (key == "residual_demo_lag") contract.residual_demo_lag = boolean(value);
-            else throw std::invalid_argument("unknown key");
+            else if (key == "deployment") {
+                if (value == "single") config.deployment = DeploymentMode::single;
+                else if (value == "continuous") config.deployment = DeploymentMode::continuous;
+                else if (value == "durable") config.deployment = DeploymentMode::durable;
+                else throw std::invalid_argument("expected single, continuous, or durable");
+            } else if (key == "state_directory") {
+                if (value.empty() || value.front() != '/' || value.back() == '/' || value.find('\0') != std::string::npos)
+                    throw std::invalid_argument("expected an absolute directory path");
+                config.state_directory = value;
+            } else throw std::invalid_argument("unknown key");
         } catch (const std::invalid_argument& error) {
             throw std::invalid_argument(location + key + ": " + error.what());
         }
     }
     if (input.bad() || !input.eof()) throw std::invalid_argument("cannot read config: " + path);
-    return contract;
+    if ((config.deployment == DeploymentMode::durable) != !config.state_directory.empty())
+        throw std::invalid_argument("state_directory is required only for durable deployment");
+    return config;
 }
 } // namespace shadow

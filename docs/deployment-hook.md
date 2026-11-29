@@ -38,10 +38,10 @@ shadow-demo --worker /opt/shadowdeploy/bin/shadow-worker \
 They share the same deployment slot and policy. When stdout is a pipe,
 the hook-enabled broker uses nonblocking, best-effort telemetry. The hook
 receives its result over its own connection. The broker removes its socket
-during normal shutdown. If a forced kill leaves a socket behind, confirm the
-broker has stopped and remove the stale pathname before restarting. Startup
-refuses to overwrite existing files or sockets. The broker serves local
-connections only.
+during normal shutdown and retains the adjacent lease file. If a forced
+kill leaves a socket behind in the default mode, confirm the broker has
+stopped and remove the stale socket before restarting. The broker serves
+local connections only.
 
 ## Post-install command
 
@@ -69,23 +69,138 @@ owner at that result's decision.
 | 4 | `refused` | The broker assigned no generation. Check `reason` for `deployment_busy` or `deployment_already_committed`. |
 | 5 | `unknown` | The client timed out, lost broker contact, or could not reach it. |
 | 6 | `failed` | The broker reported that output stopped during this request. |
+| 6 | `indeterminate` | Durable publication was authorized and the broker stopped before confirming the live result. Recover and query the incumbent. |
 
 The default wait is 30 seconds, covering connection, submission and result.
 Use `--timeout-ms N` after `--wait` to set a timeout of 1–300,000 ms.
 On `unknown`, the generation is present if the client received the
 acknowledgment. The broker can continue the deployment after the client exits.
 Reconcile against the broker's deployment events before deciding what to do
-with the installed files. A rejection or rollback result is delivered after
-cleanup, at which point a fresh request can try again.
+with the installed files. A rejection or rollback result leaves the last committed worker in service.
+Wait for the terminal result before retrying. A request submitted during
+another transaction or its cleanup can receive `deployment_busy`.
 
-After v2 commits, the current broker refuses a further stage request:
+With the default `deployment=single`, the broker refuses a further stage request after v2 commits:
 
 ```json
 {"outcome":"refused","generation":null,"reason":"deployment_already_committed","active_owner":"candidate"}
 ```
 
-The [roadmap](roadmap.md#milestone-2-deploy-into-an-already-running-service)
-tracks an in-service v2-to-v3 upgrade.
+## Choose the service lifecycle
+
+| `deployment` in `--config` | After commit | After broker restart |
+| --- | --- | --- |
+| `single` (default) | Further requests are refused. | Start from `--worker`. |
+| `continuous` | The same candidate process becomes the incumbent and a new request can stage. | Start from `--worker`. |
+| `durable` | The same candidate process becomes the incumbent and a new request can stage. | Launch the last committed executable with its recorded worker mode, arguments and launch profile. |
+
+Both rolling modes require `--control-socket`. In each transaction,
+`baseline` means the current incumbent and `candidate` means the proposed
+replacement. A rejected or rolled-back v3 leaves the committed v2 in service.
+A failure of the committed worker stops output. A client can query the
+incumbent independently of a deployment request:
+
+```sh
+shadowctl current
+shadowctl deploy /updates/v2/candidate.manifest --wait
+shadowctl deploy /updates/v3/candidate.manifest --wait
+shadowctl current
+```
+
+Rolling replies include `incumbent`, `staged_artifact` and
+`producer_run_id`. An artifact identity includes `generation`, `label`
+and `object`. The label is descriptive and can repeat. A durable object
+names the exact pinned copy. In continuous mode object names are scoped
+to the producer run. Match a timed-out request to the same run and
+generation or to the staged object recorded in telemetry. `current` reports
+the incumbent that the broker has confirmed. During probation or
+finalization the candidate may temporarily own output.
+
+If needed, start with `--control-stdin` and send a line containing `cancel`
+to request rollback during probation or reject a warming/shadowing
+candidate. In durable mode a cancellation is still accepted during
+finalization until the broker authorizes atomic publication. The broker
+reports `durable_commit_already_authorized` in deployment telemetry after
+that boundary. The deployment hook reports the transaction's terminal
+outcome. Keep the prior committed worker available until the outcome is
+confirmed by the broker.
+
+## Launch a durable service with separate output and telemetry
+
+Use an absolute path for the state directory on a trusted, local,
+executable filesystem that supports file locks, hard links, atomic
+same-directory rename, and synchronized file and directory writes.
+The parent must exist and be owned or controlled by the service
+operator. The runtime socket uses its own private directory and lock.
+
+```ini
+# /etc/shadowdeploy/field.conf
+deployment=durable
+state_directory=/var/lib/shadowdeploy/state
+```
+
+Timing and residual settings use the same file. Keep the values
+qualified for the service's input and target.
+
+The following illustrative launcher uses a diagnostic recorder for
+telemetry and a service-specific consumer for authority. Prepare
+`/var/run/shadowdeploy` with mode `0700` and reserve it for this service.
+Run it with `--initialize-state` added to the broker command only on
+first bootstrapping, when `state` does not yet exist.
+
+```sh
+run=/var/run/shadowdeploy
+mkfifo "$run/authority"
+shadow-authority-consumer < "$run/authority" &
+consumer_pid=$!
+shadow-demo --config /etc/shadowdeploy/field.conf \
+  --worker /opt/shadowdeploy/bin/shadow-worker \
+  --control-socket "$run/control.sock" --samples 1000000 \
+  --output-fd 3 < /dev/null 3>"$run/authority" | \
+  cat >> /var/log/shadowdeploy.jsonl
+wait "$consumer_pid"
+rm "$run/authority"
+```
+
+Supply the actual authority consumer. It must drain the FIFO, reject
+records after `deadline_ns` against the same host's `CLOCK_MONOTONIC`,
+detect stale or repeated sequences for a `producer_run_id`, and enforce
+its own timeout and safe state if output ceases. A service manager
+should supervise the broker and consumer and collect both exit statuses.
+Telemetry is best effort and uses a separate pipe. See the
+[authority output contract](architecture.md#dedicated-authoritative-output).
+
+### Recovery and storage failures
+
+Explicit initialization pins the baseline and synchronizes the current
+descriptor before acquisition. Restart with the same configuration and
+without `--initialize-state`. The broker validates the descriptor and pinned
+object, starts that object before opening the socket, and refuses startup
+if either is missing, corrupt or incompatible. An unclean broker exit may
+leave a socket pathname. Rolling mode can reclaim a stale socket while
+holding its separate lease. Leave both lease files in place.
+
+A durable deployment copies the candidate before replay and launches that
+copy. After probation, the writer prepares a bounded descriptor in the
+background. The broker continues checking both workers and authorizes the
+rename only after a valid sample and successful publication. A failure
+before rename permits rollback to the incumbent when its output is valid.
+After rename authorization, failure of an output check or directory
+synchronization can result in `indeterminate` and stop service. On
+`unknown` or `indeterminate` check the events from the reported run,
+recover the broker if needed, and query `current`. Retry the deployment
+only after identifying the incumbent. A broker crash can happen after
+durable commit and before the hook response.
+
+Recovery starts a new producer run and new sequence, with fresh worker
+memory. The trusted OS and any shared libraries must remain compatible
+with the pinned executable. Keep available disk space for immutable
+objects and temporary files from interrupted transactions. This version
+retains those files. Back up the state directory and manage old objects
+offline with the broker stopped. A writable RAM filesystem can demonstrate
+process restart. Reboot or power-loss durability depends on the actual
+target filesystem and storage and must be qualified there.
+
 
 ## Run the functional example
 

@@ -18,7 +18,7 @@ target_include_directories(shadow_core PUBLIC include)
 add_library(shadow_transport src/process.cpp src/io.cpp src/guest_headroom.cpp)
 target_include_directories(shadow_transport PUBLIC include)
 target_link_libraries(shadow_transport PUBLIC Threads::Threads)
-add_library(shadow_staging src/staging.cpp)
+add_library(shadow_staging src/staging.cpp src/deployment_state.cpp)
 target_link_libraries(shadow_staging PUBLIC shadow_core shadow_transport)
 add_executable(shadow-worker src/worker.cpp src/io.cpp)
 target_include_directories(shadow-worker PRIVATE include)
@@ -107,6 +107,9 @@ if(BUILD_TESTING)
     add_test(NAME deployment-hook COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/deployment_hook.py $<TARGET_FILE_DIR:shadow-demo>)
     set_tests_properties(deployment-hook PROPERTIES TIMEOUT 45)
+    add_test(NAME rolling-service COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/rolling_service.py $<TARGET_FILE_DIR:shadow-demo>)
+    set_tests_properties(rolling-service PROPERTIES TIMEOUT 45)
     add_test(NAME workbench-api COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/server_tests.py $<TARGET_FILE_DIR:shadow-demo>)
     set_tests_properties(workbench-api PROPERTIES TIMEOUT 30)

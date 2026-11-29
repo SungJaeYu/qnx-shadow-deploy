@@ -46,22 +46,44 @@ bool configure_control_fd(int fd) {
            ::fcntl(fd, F_SETFD, FD_CLOEXEC) == 0;
 }
 
-DeploymentControl::DeploymentControl(const std::string& path) : path_(path) {
+DeploymentControl::DeploymentControl(const std::string& path, bool recover_stale) : path_(path) {
     const auto address = control_address(path);
 
+    // Keep the lease inode across process lifetimes, including unclean exits.
+    const auto lease_path = path + ".lock";
+    int lease = ::open(lease_path.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
+    struct stat info{};
+    struct flock lock{};
+    lock.l_type = F_WRLCK;
+    lock.l_whence = SEEK_SET;
+    if (lease == -1 || fstat(lease, &info) || !S_ISREG(info.st_mode) ||
+        fcntl(lease, F_SETLK, &lock) == -1) {
+        close_fd(lease);
+        throw std::runtime_error("control_socket_lock_unavailable");
+    }
+    if (recover_stale && !lstat(path.c_str(), &info) && S_ISSOCK(info.st_mode) && info.st_uid == geteuid()) {
+        int probe = ::socket(AF_UNIX, SOCK_STREAM, 0);
+        if (probe != -1 && configure_control_fd(probe) &&
+            ::connect(probe, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == -1 &&
+            errno == ECONNREFUSED) ::unlink(path.c_str());
+        close_fd(probe);
+    }
     listener_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
     if (listener_ == -1 || !configure_control_fd(listener_) ||
         ::bind(listener_, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0) {
         const auto error = errno;
         close_fd(listener_);
+        close_fd(lease);
         throw std::runtime_error(std::string("cannot bind control socket: ") + std::strerror(error));
     }
     if (::listen(listener_, 8) != 0) {
         const auto error = errno;
         close_fd(listener_);
         ::unlink(path_.c_str());
+        close_fd(lease);
         throw std::runtime_error(std::string("cannot listen on control socket: ") + std::strerror(error));
     }
+    lease_ = lease;
 }
 
 DeploymentControl::~DeploymentControl() {
@@ -69,6 +91,7 @@ DeploymentControl::~DeploymentControl() {
     close_fd(waiter_);
     close_fd(listener_);
     ::unlink(path_.c_str());
+    close_fd(lease_);
 }
 
 std::optional<std::string> DeploymentControl::request() {
@@ -88,7 +111,7 @@ std::optional<std::string> DeploymentControl::request() {
     if (count > 0) {
         pending_.append(bytes, static_cast<std::size_t>(count));
         const auto end = pending_.find('\n');
-        if (end == pending_.size() - 1 && pending_.front() == '/' &&
+        if (end == pending_.size() - 1 && (pending_.front() == '/' || pending_ == "current\n") &&
             pending_.find('\0') == std::string::npos) {
             pending_.pop_back();
             return pending_;
@@ -112,7 +135,11 @@ void DeploymentControl::accept(unsigned generation) {
 }
 
 void DeploymentControl::refuse(const std::string& result) {
-    send_record(reader_, "4 " + result + "\n");
+    reply(4, result);
+}
+
+void DeploymentControl::reply(unsigned exit_code, const std::string& result) {
+    send_record(reader_, std::to_string(exit_code) + " " + result + "\n");
     close_fd(reader_);
 }
 

@@ -95,6 +95,27 @@ int main() {
             Supervisor g(quick()); for (unsigned i = 1; i <= 5; ++i) tick(g, i);
             CHECK(!g.begin_staging()); CHECK(!g.request_cancel());
         }},
+        {"durable finalization distinguishes recoverable and indeterminate failures", [] {
+            Supervisor recoverable(quick(), true, true);
+            Supervisor authorized(quick(), true, true);
+            Supervisor indeterminate(quick(), true, true);
+            for (auto* supervisor : {&recoverable, &authorized, &indeterminate}) {
+                for (unsigned i = 1; i < 5; ++i) tick(*supervisor, i);
+                CHECK(tick(*supervisor, 5).phase == Phase::finalizing);
+            }
+            const auto current = sample(6);
+            auto rolled_back = recoverable.step(current, ok(current), ok(current), false,
+                                                DurableCommit::retryable_failure, "state_pointer_rename_failed");
+            CHECK(rolled_back.phase == Phase::rolled_back && rolled_back.source == Source::baseline);
+            CHECK(rolled_back.output->sequence == current.sequence);
+            CHECK(rolled_back.reason == "state_pointer_rename_failed");
+            auto disconnect = authorized.step(current, ok(current), {}, false, DurableCommit::authorized);
+            CHECK(disconnect.phase == Phase::failed && !disconnect.output);
+            auto sync_error = indeterminate.step(current, ok(current), ok(current), false,
+                                                 DurableCommit::indeterminate, "state_fsync_failed");
+            CHECK(sync_error.phase == Phase::failed && !sync_error.output);
+            CHECK(sync_error.reason == "state_fsync_failed");
+        }},
         {"persistent wake-up overshoot does not move the release grid", [] {
             constexpr std::uint64_t origin = 123, period = 37, overshoot = 5;
             auto release = origin;

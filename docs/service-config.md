@@ -19,6 +19,8 @@ deadline must be shorter than the effective period.
 | `residual_allowance_m` | 1.0 | Finite number from 0 to 1000 metres | |
 | `residual_excess_samples` | 5 | Integer from 1 to 1000000 consecutive checked samples | |
 | `residual_demo_lag` | true | `true` or `false` | |
+| `deployment` | `single` | `single`, `continuous` or `durable` | Continuous and durable modes require `--control-socket`. |
+| `state_directory` | | Absolute directory path | Required for durable mode. See [durable setup](deployment-hook.md#launch-a-durable-service-with-separate-output-and-telemetry). |
 
 The range demo compares the absolute difference between each worker's
 estimated position and the input position, in metres. Input traces and the

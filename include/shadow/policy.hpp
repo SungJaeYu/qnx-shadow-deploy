@@ -16,7 +16,7 @@ struct Contract {
     unsigned residual_excess_samples = 5;
     bool residual_demo_lag = true;
 };
-enum class Phase { idle, warming, shadowing, probation, committed, rejected, rolled_back, failed };
+enum class Phase { idle, warming, shadowing, probation, finalizing, committed, rejected, rolled_back, failed };
 enum class Source { none, baseline, candidate };
 const char* name(Phase phase);
 const char* name(Source source);
@@ -29,6 +29,8 @@ private:
     std::optional<double> filter_lag_allowance_m_;
     unsigned consecutive_excesses_ = 0;
 };
+enum class DurableCommit { waiting, authorized, confirmed, retryable_failure, indeterminate };
+
 struct Decision {
     Phase phase = Phase::shadowing;
     Source source = Source::none;
@@ -40,22 +42,25 @@ struct Decision {
 };
 class Supervisor {
 public:
-    explicit Supervisor(Contract contract, bool candidate_started = true);
+    explicit Supervisor(Contract contract, bool candidate_started = true, bool durable = false);
     Decision step(const Sample& sample, const Observation& baseline, const Observation& candidate,
-                  bool candidate_pending = false);
+                  bool candidate_pending = false, DurableCommit commit = DurableCommit::waiting,
+                  const char* persistence_reason = nullptr);
     bool finish_pending_candidate(const Sample& sample, const Observation& candidate, Decision& decision);
     Decision stop_output(const std::string& reason);
     bool begin_staging();
+    void adopt_committed();
     void begin_shadowing(const Estimate& last_replayed);
     void reject_staging(const std::string& reason);
     bool request_cancel();
     Phase phase() const { return phase_; }
     bool needs_baseline() const { return phase_ != Phase::committed && phase_ != Phase::failed; }
     bool needs_candidate() const {
-        return phase_ == Phase::shadowing || phase_ == Phase::probation || phase_ == Phase::committed;
+        return phase_ == Phase::shadowing || phase_ == Phase::probation || phase_ == Phase::finalizing || phase_ == Phase::committed;
     }
 private:
     Contract contract_;
+    bool durable_ = false;
     Phase phase_ = Phase::shadowing;
     unsigned qualified_ = 0;
     unsigned probation_ = 0;
