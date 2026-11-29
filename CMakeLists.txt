@@ -178,6 +178,15 @@ if(BUILD_TESTING)
     add_test(NAME pi4-image-publication COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tools/pi4/check-publication.py)
     set_tests_properties(pi4-image-publication PROPERTIES TIMEOUT 15)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      find_program(SHADOW_CHROMEDRIVER chromedriver)
+      find_program(SHADOW_CHROME NAMES google-chrome chromium)
+      if(SHADOW_CHROMEDRIVER AND SHADOW_CHROME)
+        add_test(NAME workbench-upload COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/workbench_upload.py ${SHADOW_CHROMEDRIVER} ${SHADOW_CHROME})
+        set_tests_properties(workbench-upload PROPERTIES TIMEOUT 60)
+      endif()
+    endif()
     find_program(SHADOW_NODE_EXECUTABLE node)
     if(SHADOW_NODE_EXECUTABLE)
       add_test(NAME workbench-continuity COMMAND ${SHADOW_NODE_EXECUTABLE}

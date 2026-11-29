@@ -62,6 +62,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.board_observers.release()
             return
         files = {"/": ("index.html", "text/html; charset=utf-8"),
+                 "/comparison.js": ("comparison.js", "text/javascript; charset=utf-8"),
                  "/app.js": ("app.js", "text/javascript; charset=utf-8"),
                  "/styles.css": ("styles.css", "text/css; charset=utf-8")}
         if self.path not in files:

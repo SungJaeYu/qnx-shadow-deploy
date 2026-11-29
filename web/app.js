@@ -52,6 +52,8 @@ function labelOutputs(scope = "") {
 }
 function reset() {
   $("comparison-result").hidden = true;
+  $("demo-workspace").hidden = false; $("demo-contract").hidden = false;
+  $("sample-index").oninput = null;
   records = []; samples = []; count = 0; missing = 0; deliveryFailureShown = false;
   showContinuity(); labelOutputs();
   $("events").replaceChildren(); $("error").hidden = true; $("empty").hidden = false;
@@ -247,6 +249,7 @@ async function watchBoard() {
   }
 }
 function draw() {
+  if ($("demo-workspace").hidden) return;
   const canvas = $("chart"), box = canvas.getBoundingClientRect(), scale = window.devicePixelRatio || 1;
   canvas.width = box.width * scale; canvas.height = box.height * scale;
   const ctx = canvas.getContext("2d"); ctx.scale(scale, scale);
@@ -298,21 +301,24 @@ $("download").addEventListener("click", () => {
 });
 $("recording").addEventListener("change", async event => {
   const file = event.target.files[0]; if (!file || running || watchingBoard) return;
-  reset(); $("board-status").hidden = true;
+  reset(); event.target.value = ""; $("board-status").hidden = true;
   try {
     if (file.size > 10 * 1024 * 1024) throw new Error("Recordings must be smaller than 10 MB.");
     const contents = (await file.text()).trim();
     let report;
     try { report = JSON.parse(contents); } catch { /* JSONL recordings contain multiple objects. */ }
     if (report?.type === "comparison_report") {
-      if (report.schema !== 1 || !Array.isArray(report.lines) || !report.lines.every(line => typeof line === "string"))
-        throw new Error("Unsupported comparison report");
-      $("comparison-result").textContent = report.lines.join("\n");
-      $("comparison-result").hidden = false;
+      showComparisonReport(report);
       $("connection").textContent = "Comparison report loaded";
       return;
     }
     const rows = contents.split("\n").map(line => JSON.parse(line));
+    if (rows[0]?.type === "meta" && rows[0].application === "native-v1") {
+      showNativeRecording(rows);
+      records = rows;
+      $("connection").textContent = "Native recording loaded"; $("download").disabled = false;
+      return;
+    }
     if (rows[0]?.type !== "meta" || rows[rows.length - 1]?.type !== "summary") throw new Error("Recording requires metadata and a final summary.");
     for (const row of rows) accept(row, true);
     $("connection").textContent = "Recorded run loaded"; $("download").disabled = false;

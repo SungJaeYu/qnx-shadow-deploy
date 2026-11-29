@@ -33,8 +33,7 @@ cmake -S examples/ego_motion -B build-axis -DBUILD_TESTING=OFF \
   -DMOTION_CANDIDATE_SOURCE="$PWD/tests/motion_reversed_axis.cpp"
 cmake --build build-axis --parallel 2
 cmake --install build-axis --prefix "$PWD/axis-kit"
-sh axis-kit/bin/compare.sh car.csv axis-capture
-python3 axis-kit/host/comparison_report.py axis-capture --fields axis-kit/host/motion-fields.json
+python3 axis-kit/host/compare.py car.csv axis-capture
 ```
 
 The final command returns 1 for a verified candidate rejection. Source frame 1019 is replay sequence 20. The initial replay and scheduling can affect the first eligibility sequence on a different machine.

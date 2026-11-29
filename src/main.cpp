@@ -41,6 +41,10 @@
 #include <libproc.h>
 #endif
 
+#ifdef SHADOW_APPLICATION_FIELD_RULES
+extern "C" const char* shadow_application_field_rules_json();
+#endif
+
 namespace {
 volatile std::sig_atomic_t interrupted = 0;
 void stop(int) { interrupted = 1; }
@@ -895,6 +899,9 @@ int main(int argc, char** argv) {
                 << (app.native ? "native-v1" : "scalar-v1") << '"';
             if (app.native) out << ",\"input_size\":" << app.input_size()
                                 << ",\"output_size\":" << app.output_size();
+#ifdef SHADOW_APPLICATION_FIELD_RULES
+            if (app.native) out << ",\"field_rules\":" << shadow_application_field_rules_json();
+#endif
             if (app.scalar()) out << ",\"quantity\":\"" << app.quantity << "\",\"unit\":\"" << app.unit << '"'
                 << ",\"minimum_value\":" << app.minimum << ",\"maximum_value\":" << app.maximum
                 << ",\"maximum_rate_per_s\":" << app.max_rate << ",\"maximum_step\":" << app.max_step

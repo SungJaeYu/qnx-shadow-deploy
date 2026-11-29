@@ -1,4 +1,5 @@
 #include "motion.hpp"
+#include "motion_field_rules.hpp"
 #include "shadow/application.h"
 #include <cmath>
 
@@ -15,7 +16,7 @@ int valid(const std::uint8_t* bytes) {
 int comparable(const std::uint8_t* reference, const std::uint8_t* proposed) {
     const auto a = motion::decode(reference), b = motion::decode(proposed);
     return valid(proposed) && a.valid == b.valid &&
-        std::abs(a.speed - b.speed) <= 2.0 && std::abs(a.rate - b.rate) <= 0.35;
+        std::abs(a.speed - b.speed) <= motion::speed_residual_limit && std::abs(a.rate - b.rate) <= motion::rate_residual_limit;
 }
 int accept(const std::uint8_t* input, const std::uint8_t* output, const std::uint8_t*, std::uint8_t*) {
     return comparable(input, output) && motion::decode(input).rate_age_us == motion::decode(output).rate_age_us;
@@ -28,6 +29,9 @@ int handoff(const std::uint8_t* input, const std::uint8_t* previous, const std::
 int fallback(const std::uint8_t*, const std::uint8_t* active, const std::uint8_t* standby) {
     return comparable(active, standby);
 }
+}
+extern "C" const char* shadow_application_field_rules_json() {
+    return motion::field_rules_json;
 }
 extern "C" const shadow_application_v1* shadow_linked_application() {
     static const shadow_application_v1 adapter = {
