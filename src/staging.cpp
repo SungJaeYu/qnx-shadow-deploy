@@ -117,19 +117,25 @@ struct CandidateStager::Impl {
     std::optional<Estimate> previous;
     StagingStatus state;
     StoredArtifact artifact;
-    bool stopping = false, busy = true;
+    bool stopping = false, busy = true, transferred = false;
     std::uint64_t enqueued = 0;
     std::thread thread;
 
     void run(const std::string& path, const std::vector<Sample>& history, const Contract& contract,
              WorkerLaunch launch, unsigned generation, const DeploymentState* store) {
+        std::string object;
         try {
             const auto start = monotonic_ns();
             const auto manifest = read_manifest(path);
             if (history.size() < manifest.replay_samples) throw std::runtime_error("insufficient_replay_history");
             StoredArtifact prepared{{generation, manifest.artifact, "generation-" + std::to_string(generation)},
                                     manifest.executable, manifest.mode, {}, manifest.fault_after, launch};
-            if (store) prepared = store->pin(std::move(prepared));
+            if (store) {
+                prepared = store->pin(std::move(prepared));
+                object = prepared.identity.object;
+                std::lock_guard<std::mutex> lock(mutex);
+                if (stopping) throw std::runtime_error("state_preparation_cancelled");
+            }
             auto started = std::make_unique<WorkerProcess>(prepared.executable, prepared.mode,
                                                            prepared.fault_after, prepared.launch);
             {
@@ -175,6 +181,12 @@ struct CandidateStager::Impl {
         }
         // Cleanup can wait for an exchange or startup timeout, never on the broker's loop.
         worker.reset();
+        bool discard = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            discard = store && !transferred;
+        }
+        if (discard) store->discard_object(object);
         std::lock_guard<std::mutex> lock(mutex);
         state.done = true;
     }
@@ -211,6 +223,7 @@ PreparedCandidate CandidateStager::take_if_ready(std::uint64_t through_sequence)
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (impl_->stopping || impl_->busy || !impl_->queue.empty() || !impl_->worker || !impl_->previous ||
         impl_->state.through_sequence != through_sequence) return {};
+    impl_->transferred = true;
     impl_->stopping = true; impl_->cv.notify_one();
     return {std::move(impl_->worker), *impl_->previous, std::move(impl_->artifact)};
 }

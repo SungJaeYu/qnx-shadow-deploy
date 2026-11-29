@@ -17,7 +17,7 @@ case "$project_dir$QNX_TARGET" in
         printf 'Image source paths must not contain whitespace, quotes, # or =.\n' >&2
         exit 2 ;;
 esac
-targets=(shadow-demo shadow-worker shadow-candidate shadowctl policy-tests staging-tests)
+targets=(shadow-demo shadow-worker shadow-candidate shadowctl policy-tests staging-tests qnx-worker-lifetime-tests)
 for name in "${targets[@]}"; do
     if [ ! -f "$build_dir/$name" ] ||
        ! file "$build_dir/$name" | grep -q 'interpreter /usr/lib/ldqnx-64.so.2'; then

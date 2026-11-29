@@ -37,10 +37,9 @@ shadow-demo --worker /opt/shadowdeploy/bin/shadow-worker \
 `--candidate-manifest` and `--control-stdin` options can also be used.
 They share the same deployment slot and policy. When stdout is a pipe,
 the hook-enabled broker uses nonblocking, best-effort telemetry. The hook
-receives its result over its own connection. The broker removes its socket
-during normal shutdown and retains the adjacent lease file. If a forced
-kill leaves a socket behind in the default mode, confirm the broker has
-stopped and remove the stale socket before restarting. The broker serves
+receives its result over its own connection. The broker removes its socket during normal shutdown. If a forced kill
+leaves a socket behind in the default mode, confirm the broker has stopped
+and remove the stale socket before restarting. The broker serves
 local connections only.
 
 ## Post-install command
@@ -150,23 +149,47 @@ first bootstrapping, when `state` does not yet exist.
 
 ```sh
 run=/var/run/shadowdeploy
-mkfifo "$run/authority"
-shadow-authority-consumer < "$run/authority" &
+channels=$(mktemp -d "$run/channels.XXXXXX") || exit 1
+broker_pid= consumer_pid= recorder_pid=
+cleanup() {
+    for pid in "$broker_pid" "$consumer_pid" "$recorder_pid"; do
+        [ -z "$pid" ] || kill "$pid" 2>/dev/null || :
+    done
+    rm -f "$channels/authority" "$channels/telemetry"
+    rmdir "$channels"
+}
+trap cleanup EXIT
+trap 'exit 130' HUP INT TERM
+
+mkfifo "$channels/authority" "$channels/telemetry" || exit 1
+shadow-authority-consumer < "$channels/authority" &
 consumer_pid=$!
+cat < "$channels/telemetry" >> /var/log/shadowdeploy.jsonl &
+recorder_pid=$!
 shadow-demo --config /etc/shadowdeploy/field.conf \
   --worker /opt/shadowdeploy/bin/shadow-worker \
   --control-socket "$run/control.sock" --samples 1000000 \
-  --output-fd 3 < /dev/null 3>"$run/authority" | \
-  cat >> /var/log/shadowdeploy.jsonl
-wait "$consumer_pid"
-rm "$run/authority"
+  --output-fd 3 < /dev/null 3>"$channels/authority" > "$channels/telemetry" &
+broker_pid=$!
+
+broker_status=0 consumer_status=0 recorder_status=0
+wait "$broker_pid" || broker_status=$?
+broker_pid=
+wait "$consumer_pid" || consumer_status=$?
+consumer_pid=
+wait "$recorder_pid" || recorder_status=$?
+recorder_pid=
+printf 'broker=%s authority=%s telemetry=%s\n' "$broker_status" "$consumer_status" "$recorder_status"
+[ "$broker_status" -eq 0 ] || exit "$broker_status"
+[ "$consumer_status" -eq 0 ] || exit "$consumer_status"
+exit "$recorder_status"
 ```
 
 Supply the actual authority consumer. It must drain the FIFO, reject
 records after `deadline_ns` against the same host's `CLOCK_MONOTONIC`,
 detect stale or repeated sequences for a `producer_run_id`, and enforce
-its own timeout and safe state if output ceases. A service manager
-should supervise the broker and consumer and collect both exit statuses.
+its own timeout and safe state if output ceases. A service manager should supervise the three processes and apply a
+shutdown watchdog. The launcher reports their individual exit statuses.
 Telemetry is best effort and uses a separate pipe. See the
 [authority output contract](architecture.md#dedicated-authoritative-output).
 
@@ -175,10 +198,13 @@ Telemetry is best effort and uses a separate pipe. See the
 Explicit initialization pins the baseline and synchronizes the current
 descriptor before acquisition. Restart with the same configuration and
 without `--initialize-state`. The broker validates the descriptor and pinned
-object, starts that object before opening the socket, and refuses startup
-if either is missing, corrupt or incompatible. An unclean broker exit may
+object, including an integrity check over the entire descriptor. It starts
+that object before opening the socket and refuses startup if either file is
+missing, corrupt or incompatible. An unclean broker exit may
 leave a socket pathname. Rolling mode can reclaim a stale socket while
-holding its separate lease. Leave both lease files in place.
+holding its separate lease if the recorded socket identity matches. If
+a crash left no matching identity, confirm the broker has stopped before
+removing its stale socket. Leave both lease files in place.
 
 A durable deployment copies the candidate before replay and launches that
 copy. After probation, the writer prepares a bounded descriptor in the
@@ -192,13 +218,29 @@ recover the broker if needed, and query `current`. Retry the deployment
 only after identifying the incumbent. A broker crash can happen after
 durable commit and before the hook response.
 
+The broker budgets five seconds each for staging, descriptor preparation
+and publication. A staging or preparation timeout rejects or rolls back
+while a valid incumbent can still supply output. A publication timeout
+after authorization stops output and reports `indeterminate`. These
+outcomes do not interrupt filesystem syscalls. A blocked call can delay
+cleanup, refuse further stages and hold the lease during shutdown. Use
+the supervisor's shutdown watchdog and reconcile on the next start.
+
 Recovery starts a new producer run and new sequence, with fresh worker
 memory. The trusted OS and any shared libraries must remain compatible
-with the pinned executable. Keep available disk space for immutable
-objects and temporary files from interrupted transactions. This version
-retains those files. Back up the state directory and manage old objects
-offline with the broker stopped. A writable RAM filesystem can demonstrate
-process restart. Reboot or power-loss durability depends on the actual
+with the pinned executable. Supplied QNX workers monitor their inherited
+stdin pipe for broker death, independently of native IPC. Keep that pipe
+open in custom QNX adapters and exit on EOF, or arrange to stop and reap
+all service workers before restarting the broker.
+
+The broker removes rejected or retired objects after their workers stop
+and their references are gone. While the commit status is uncertain, it
+keeps both the old and staged objects. On restart, reconciliation takes
+place only after validating the current descriptor and its executable,
+starting that executable, and synchronizing the state directory. Cleanup
+errors are reported and further staging is refused if files accumulate.
+Keep available disk space for staging. A writable RAM filesystem can
+demonstrate process restart. Reboot or power-loss durability depends on the actual
 target filesystem and storage and must be qualified there.
 
 

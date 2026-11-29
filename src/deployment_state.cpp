@@ -6,6 +6,8 @@
 #include <fcntl.h>
 #include <iomanip>
 #include <cstdio>
+#include <dirent.h>
+#include <string_view>
 #include <sstream>
 #include <stdexcept>
 #include <sys/stat.h>
@@ -17,6 +19,11 @@ struct File {
     int fd;
     ~File() { if (fd >= 0) close(fd); }
     int release() { const auto result = fd; fd = -1; return result; }
+};
+
+struct Directory {
+    DIR* handle;
+    ~Directory() { if (handle) closedir(handle); }
 };
 
 class StateError : public std::runtime_error {
@@ -59,30 +66,55 @@ void sync_file(int fd) {
     if (result != 0) fail("state_fsync_failed");
 }
 
-// The directory is trusted. This checksum detects damaged/changed bytes; its
-// value confers no authenticity. The object name identifies the staged copy.
+// These checksums detect damaged bytes in a trusted directory. They confer no authenticity.
+class Checksum {
+public:
+    void add(std::string_view bytes) {
+        for (unsigned char byte : bytes) {
+            value_ ^= byte;
+            value_ *= 1099511628211ULL;
+        }
+    }
+    std::string hex() const {
+        std::ostringstream out;
+        out << std::hex << std::setw(16) << std::setfill('0') << value_;
+        return out.str();
+    }
+private:
+    std::uint64_t value_ = 14695981039346656037ULL;
+};
+
+bool generated_name(std::string_view name, std::string_view prefix) {
+    if (name.substr(0, prefix.size()) != prefix || name.size() > 80) return false;
+    name.remove_prefix(prefix.size());
+    const auto separator = name.find('-');
+    return separator != std::string_view::npos && separator && separator + 1 < name.size() &&
+        name.substr(0, separator).find_first_not_of("0123456789") == std::string_view::npos &&
+        name.substr(separator + 1).find_first_not_of("0123456789") == std::string_view::npos;
+}
+
+bool managed_file(std::string_view name) {
+    if (generated_name(name, "object-") || generated_name(name, "pointer-")) return true;
+    return name.size() > 4 && name.substr(name.size() - 4) == ".tmp" &&
+        generated_name(name.substr(0, name.size() - 4), "object-");
+}
 std::string copy_or_checksum(int input, int output) {
     constexpr std::size_t maximum = 128 * 1024 * 1024;
     struct stat info{};
     if (fstat(input, &info) || !S_ISREG(info.st_mode) || info.st_size <= 0 ||
         static_cast<std::uint64_t>(info.st_size) > maximum || !(info.st_mode & 0111))
         fail("state_object_not_bounded_executable");
-    std::uint64_t hash = 14695981039346656037ULL;
+    Checksum hash;
     std::size_t total = 0;
     char bytes[16384];
     while (const auto count = read_bytes(input, bytes, sizeof(bytes))) {
         total += static_cast<std::size_t>(count);
         if (total > maximum) fail("state_object_too_large");
-        for (ssize_t i = 0; i < count; ++i) {
-            hash ^= static_cast<unsigned char>(bytes[i]);
-            hash *= 1099511628211ULL;
-        }
+        hash.add(std::string_view(bytes, static_cast<std::size_t>(count)));
         if (output >= 0) write_bytes(output, bytes, static_cast<std::size_t>(count));
     }
     if (total != static_cast<std::size_t>(info.st_size)) fail("state_object_changed_during_read");
-    std::ostringstream out;
-    out << std::hex << std::setw(16) << std::setfill('0') << hash;
-    return out.str();
+    return hash.hex();
 }
 
 unsigned parse_unsigned(const std::string& text) {
@@ -128,6 +160,22 @@ std::string DeploymentState::path(const std::string& name) const {
 }
 
 StoredArtifact DeploymentState::pin(StoredArtifact artifact) const {
+    // Normal retirement keeps only one committed object. Limit damage if
+    // object cleanup repeatedly fails on a degraded filesystem.
+    {
+        Directory directory{opendir(directory_.c_str())};
+        if (!directory.handle) fail("state_directory_scan_failed");
+        unsigned count = 0;
+        for (;;) {
+            errno = 0;
+            const auto* entry = readdir(directory.handle);
+            if (!entry) {
+                if (errno) fail("state_directory_scan_failed");
+                break;
+            }
+            if (managed_file(entry->d_name) && ++count >= 16) fail("state_store_cleanup_required");
+        }
+    }
     File source{open(artifact.executable.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC)};
     if (source.fd < 0) fail("state_source_open_failed");
     artifact.identity.object = "object-" + unique_suffix();
@@ -139,21 +187,29 @@ StoredArtifact DeploymentState::pin(StoredArtifact artifact) const {
     sync_file(target.fd);
     if (close(target.release()) != 0) fail("state_object_close_failed");
     // link provides atomic publication without overwriting any existing object.
-    if (link(temporary.path.c_str(), artifact.executable.c_str()) != 0) fail("state_object_publish_failed");
+    Temporary published{artifact.executable};
+    if (link(temporary.path.c_str(), artifact.executable.c_str()) != 0) {
+        published.path.clear();
+        fail("state_object_publish_failed");
+    }
     if (unlink(temporary.path.c_str()) != 0) fail("state_object_cleanup_failed");
     temporary.path.clear();
     sync_file(directory_fd_);
+    published.path.clear();
     return artifact;
 }
 
 std::string DeploymentState::prepare_pointer(const StoredArtifact& artifact) const {
     std::ostringstream descriptor;
-    descriptor << "shadow-state-1\n" << native_os() << '\n' << native_architecture() << '\n'
+    descriptor << "shadow-state-2\n" << native_os() << '\n' << native_architecture() << '\n'
                << protocol_version << '\n' << artifact.identity.generation << '\n'
                << artifact.identity.label << '\n' << artifact.identity.object << '\n'
                << artifact.digest << '\n' << artifact.mode << '\n' << artifact.fault_after << '\n'
                << (artifact.launch == WorkerLaunch::qnx_guest_candidate ? "qnx-guest-16-mib" : "standard") << '\n';
-    const auto content = descriptor.str();
+    auto content = descriptor.str();
+    Checksum checksum;
+    checksum.add(content);
+    content += checksum.hex() + '\n';
     Temporary temporary{path("pointer-" + unique_suffix())};
     File file{open(temporary.path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600)};
     if (file.fd < 0) { temporary.path.clear(); fail("state_pointer_create_failed"); }
@@ -188,13 +244,19 @@ StoredArtifact DeploymentState::read_current() const {
         content.append(bytes, static_cast<std::size_t>(count));
         if (content.size() > sizeof(bytes)) fail("state_invalid_descriptor");
     }
-    std::istringstream descriptor(content);
+    if (content.size() < 18 || content.back() != '\n') fail("state_invalid_descriptor");
+    const auto checksum_offset = content.size() - 17;
+    if (content[checksum_offset - 1] != '\n') fail("state_invalid_descriptor");
+    Checksum checksum;
+    checksum.add(std::string_view(content).substr(0, checksum_offset));
+    if (checksum.hex() != content.substr(checksum_offset, 16)) fail("state_descriptor_integrity_failed");
+    std::istringstream descriptor(content.substr(0, checksum_offset));
     const auto line = [&] {
         std::string text;
         if (!std::getline(descriptor, text) || descriptor.eof()) fail("state_invalid_descriptor");
         return text;
     };
-    if (line() != "shadow-state-1" || line() != native_os() || line() != native_architecture() ||
+    if (line() != "shadow-state-2" || line() != native_os() || line() != native_architecture() ||
         line() != std::to_string(protocol_version)) fail("state_incompatible_descriptor");
     StoredArtifact artifact;
     artifact.identity.generation = parse_unsigned(line());
@@ -205,9 +267,8 @@ StoredArtifact DeploymentState::read_current() const {
     artifact.fault_after = parse_unsigned(line());
     const auto profile = line();
     const auto& object = artifact.identity.object;
-    if (descriptor.peek() != EOF || !valid_artifact_label(artifact.identity.label) || object.size() < 9 ||
-        object.size() > 80 || object.compare(0, 7, "object-") ||
-        object.find_first_not_of("0123456789-", 7) != std::string::npos ||
+    if (descriptor.peek() != EOF || !valid_artifact_label(artifact.identity.label) ||
+        !generated_name(object, "object-") ||
         artifact.digest.size() != 16 || artifact.digest.find_first_not_of("0123456789abcdef") != std::string::npos ||
         !valid_worker_mode(artifact.mode) || artifact.fault_after > 1000000 ||
         (profile != "standard" && profile != "qnx-guest-16-mib"))
@@ -220,6 +281,35 @@ StoredArtifact DeploymentState::read_current() const {
         if (copy_or_checksum(object_file.fd, -1) == artifact.digest) return artifact;
     } catch (const StateError&) {}
     fail("state_object_integrity_failed");
+}
+
+void DeploymentState::discard_object(const std::string& object) const noexcept {
+    if (!generated_name(object, "object-")) return;
+    if (unlinkat(directory_fd_, object.c_str(), 0) != 0 && errno != ENOENT)
+        std::fputs("shadow-demo: state_object_cleanup_failed\n", stderr);
+}
+
+void DeploymentState::reconcile_objects(const ArtifactIdentity& incumbent) const {
+    // A valid current descriptor and successful directory sync resolve any
+    // previous interrupted rename. Preserve everything when recovery fails.
+    sync_file(directory_fd_);
+    Directory directory{opendir(directory_.c_str())};
+    if (!directory.handle) fail("state_directory_scan_failed");
+    for (;;) {
+        errno = 0;
+        const auto* entry = readdir(directory.handle);
+        if (!entry) {
+            if (errno) fail("state_directory_scan_failed");
+            break;
+        }
+        const std::string_view object(entry->d_name);
+        if (object == incumbent.object || !managed_file(object)) continue;
+        struct stat info{};
+        if (fstatat(directory_fd_, entry->d_name, &info, AT_SYMLINK_NOFOLLOW) != 0)
+            fail("state_directory_scan_failed");
+        if (S_ISREG(info.st_mode) && info.st_uid == geteuid() && unlinkat(directory_fd_, entry->d_name, 0) != 0)
+            fail("state_object_cleanup_failed");
+    }
 }
 
 CommitWriter::CommitWriter(const DeploymentState& state, StoredArtifact artifact)

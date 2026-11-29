@@ -11,11 +11,35 @@
 #include <unistd.h>
 #ifdef __QNXNTO__
 #include <cerrno>
+#include <pthread.h>
 #include <sys/neutrino.h>
 #endif
 
 #ifndef SHADOW_GOOD_ALPHA
 #define SHADOW_GOOD_ALPHA 0.5
+#endif
+
+#ifdef __QNXNTO__
+namespace {
+void* watch_broker(void*) {
+    // The native request/reply transport uses MsgSend. Stdin is an unused
+    // lifetime pipe whose write end is owned only by the spawning broker.
+    char unused;
+    while (read(STDIN_FILENO, &unused, 1) < 0 && errno == EINTR) {}
+    std::_Exit(0);
+}
+
+bool watch_broker_lifetime() {
+    pthread_attr_t attributes;
+    if (pthread_attr_init(&attributes) != 0) return false;
+    pthread_t watcher;
+    const bool started = pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED) == 0 &&
+        pthread_attr_setstacksize(&attributes, 64 * 1024) == 0 &&
+        pthread_create(&watcher, &attributes, watch_broker, nullptr) == 0;
+    pthread_attr_destroy(&attributes);
+    return started;
+}
+} // namespace
 #endif
 
 int main(int argc, char** argv) {
@@ -33,6 +57,7 @@ int main(int argc, char** argv) {
     signal(SIGPIPE, SIG_IGN);
     Hello hello{};
 #ifdef __QNXNTO__
+    if (!watch_broker_lifetime()) { std::cerr << "Cannot monitor broker lifetime\n"; return 1; }
     hello.channel = ChannelCreate(0);
     if (hello.channel == -1) { std::cerr << "ChannelCreate failed\n"; return 1; }
 #endif

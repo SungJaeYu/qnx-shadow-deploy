@@ -15,6 +15,8 @@ public:
     StoredArtifact pin(StoredArtifact artifact) const;
     StoredArtifact read_current() const;
     void seed(const StoredArtifact& artifact) const;
+    void reconcile_objects(const ArtifactIdentity& incumbent) const;
+    void discard_object(const std::string& object) const noexcept;
 private:
     friend class CommitWriter;
     std::string path(const std::string& name) const;

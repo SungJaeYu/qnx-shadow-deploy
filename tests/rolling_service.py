@@ -1,9 +1,11 @@
 """Exercise subsequent transactions and recovery with real host workers."""
+import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -12,6 +14,8 @@ import unittest
 import deployment_hook
 
 BUILD = deployment_hook.BUILD
+FSYNC_FIXTURE = (Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 and Path(sys.argv[1]).is_file()
+                 else None)
 
 
 class RollingService(unittest.TestCase):
@@ -39,10 +43,11 @@ class RollingService(unittest.TestCase):
                 "--samples", "240", "--period-ms", "100", "--deadline-ms", "75",
                 "--qualify", "2", "--probation", "10", *options]
 
-    def start(self, *options, control_stdin=False):
+    def start(self, *options, control_stdin=False, env=None):
         with self.log.open("w") as log:
             process = subprocess.Popen(self.command(*options),
-                                       stdin=subprocess.PIPE if control_stdin else subprocess.DEVNULL, stdout=log)
+                                       stdin=subprocess.PIPE if control_stdin else subprocess.DEVNULL,
+                                       stdout=log, env=env)
         if process.stdin:
             self.addCleanup(process.stdin.close)
         self.addCleanup(self.stop, process)
@@ -55,10 +60,120 @@ class RollingService(unittest.TestCase):
         self.assertEqual(process.returncode, expected_code, stdout)
         return json.loads(stdout)
 
-    def current(self):
+    def current_result(self):
         response = subprocess.check_output([str(BUILD / "shadowctl"), "--socket",
                                             str(self.endpoint), "current"], text=True)
-        return json.loads(response)["incumbent"]
+        return json.loads(response)
+
+    def current(self):
+        return self.current_result()["incumbent"]
+
+    def inject_fsync(self, mode):
+        if FSYNC_FIXTURE is None:
+            self.skipTest("directory fsync fixture required")
+        loader = "DYLD_INSERT_LIBRARIES" if sys.platform == "darwin" else "LD_PRELOAD"
+        env = dict(os.environ)
+        injected = str(FSYNC_FIXTURE)
+        if env.get(loader):
+            injected += ":" + env[loader]
+        env[loader] = injected
+        # The fixture intentionally precedes other interceptors in this child.
+        options = env.get("ASAN_OPTIONS", "")
+        env["ASAN_OPTIONS"] = (options + ":" if options else "") + "verify_asan_link_order=0"
+        self.arm = self.root / "arm"
+        self.ready = self.root / "sync-done"
+        self.release = self.root / "release"
+        env.update(SHADOW_TEST_STATE_DIR=str(self.store), SHADOW_TEST_FSYNC_ARM=str(self.arm),
+                   SHADOW_TEST_FSYNC_READY=str(self.ready), SHADOW_TEST_FSYNC_RELEASE=str(self.release),
+                   SHADOW_TEST_FSYNC_MODE=mode)
+        self.addCleanup(self.release.touch)
+        return env
+
+    def wait_for_sync(self):
+        deadline = time.monotonic() + 4
+        while not self.ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(self.ready.exists(), "commit rename did not reach directory fsync fixture")
+
+    def test_legacy_socket_uses_no_sidecar_and_refuses_rolling_contender(self):
+        self.config.write_text("deployment=single\n")
+        self.start()
+        lease = Path(str(self.endpoint) + ".lock")
+        self.assertFalse(lease.exists())
+        self.config.write_text("deployment=continuous\n")
+        contender = subprocess.run(self.command(), capture_output=True, text=True, timeout=2)
+        self.assertEqual(contender.returncode, 2)
+        self.assertIn("cannot bind control socket", contender.stderr)
+        ordinary = self.result(self.manifest("legacy", protocol=1), 2)
+        self.assertNotIn("incumbent", ordinary)
+
+    def test_after_rename_fsync_failure_stops_and_reconciles_actual_pointer(self):
+        env = self.inject_fsync("fail")
+        process = self.start("--initialize-state", env=env)
+        original = self.current()
+        with self.hook(self.manifest("next", artifact="v2")) as pending:
+            self.wait_for(lambda row: row.get("event") == "candidate_promoted")
+            self.arm.touch()
+            stdout, _ = pending.communicate(timeout=4)
+            result = json.loads(stdout)
+            self.assertEqual(pending.returncode, 6, stdout)
+            self.assertEqual(result["outcome"], "indeterminate")
+            self.assertEqual(result["reason"], "state_fsync_failed")
+            self.assertEqual(result["incumbent"], original)
+            staged = result["staged_artifact"]
+        self.assertEqual(process.wait(timeout=2), 3)
+        self.assertEqual({path.name for path in self.store.glob("object-*")},
+                         {original["object"], staged["object"]})
+        self.start()
+        self.assertEqual(self.current(), staged)
+        self.assertEqual({path.name for path in self.store.glob("object-*")}, {staged["object"]})
+
+    def test_post_authorization_cancel_is_refused(self):
+        env = self.inject_fsync("pause")
+        process = self.start("--initialize-state", "--control-stdin", control_stdin=True, env=env)
+        original = self.current()
+        with self.hook(self.manifest("next", artifact="v2")) as pending:
+            self.wait_for(lambda row: row.get("event") == "candidate_promoted")
+            self.arm.touch()
+            self.wait_for_sync()
+            self.assertEqual(self.current(), original)
+            process.stdin.write(b"cancel\n")
+            process.stdin.flush()
+            self.wait_for(lambda row: row.get("reason") == "durable_commit_already_authorized")
+            self.release.touch()
+            stdout, _ = pending.communicate(timeout=4)
+            self.assertEqual(pending.returncode, 0, stdout)
+            self.assertEqual(json.loads(stdout)["incumbent"]["label"], "v2")
+
+    def test_kill_after_durable_pointer_before_terminal_reply(self):
+        env = self.inject_fsync("pause")
+        process = self.start("--initialize-state", env=env)
+        with self.hook(self.manifest("next", artifact="v2")) as pending:
+            self.wait_for(lambda row: row.get("event") == "candidate_promoted")
+            self.arm.touch()
+            self.wait_for_sync()
+            process.kill()
+            process.wait(timeout=2)
+            stdout, _ = pending.communicate(timeout=3)
+            self.assertEqual(pending.returncode, 5, stdout)
+            self.assertEqual(json.loads(stdout)["outcome"], "unknown")
+        self.start()
+        self.assertEqual(self.current()["label"], "v2")
+
+    def test_blocked_publication_has_a_bounded_broker_outcome(self):
+        env = self.inject_fsync("pause")
+        process = self.start("--initialize-state", env=env)
+        with self.hook(self.manifest("next", artifact="v2"), timeout_ms=10000) as pending:
+            self.wait_for(lambda row: row.get("event") == "candidate_promoted")
+            self.arm.touch()
+            self.wait_for_sync()
+            stdout, _ = pending.communicate(timeout=8)
+            result = json.loads(stdout)
+            self.assertEqual(pending.returncode, 6, stdout)
+            self.assertEqual(result["outcome"], "indeterminate")
+            self.assertEqual(result["reason"], "state_pointer_publication_timeout")
+            self.release.touch()
+        self.assertEqual(process.wait(timeout=2), 3)
 
     def test_continuous_deployment_uses_active_worker_and_resets_on_restart(self):
         self.config.write_text("deployment=continuous\n")
@@ -118,6 +233,20 @@ class RollingService(unittest.TestCase):
         (self.store / "current").write_text("shadow-state-1\n")
         rejected((), "state_invalid_descriptor")
 
+    def test_plausible_descriptor_corruption_refuses_restart(self):
+        process = self.start("--initialize-state")
+        self.stop(process)
+        pointer = self.store / "current"
+        # A valid-looking artifact label change must still fail integrity checks.
+        descriptor = pointer.read_bytes()
+        updated = descriptor.replace(b"\nbaseline\n", b"\nchanged-label\n", 1)
+        self.assertNotEqual(descriptor, updated)
+        pointer.write_bytes(updated)
+        rejected = subprocess.run(self.command(), capture_output=True, text=True, timeout=2)
+        self.assertEqual(rejected.returncode, 2)
+        self.assertIn("state_descriptor_integrity_failed", rejected.stderr)
+        self.assertEqual(rejected.stdout, "")
+
     def test_crash_before_rename_recovers_incumbent(self):
         process = self.start("--initialize-state", "--period-ms", "180", "--deadline-ms", "120")
         baseline = self.current()
@@ -129,6 +258,8 @@ class RollingService(unittest.TestCase):
             self.assertEqual(json.loads(stdout)["outcome"], "unknown")
         self.start()
         self.assertEqual(self.current(), baseline)
+        self.assertEqual({path.name for path in self.store.glob("object-*")}, {baseline["object"]})
+        self.assertFalse(list(self.store.glob("pointer-*")))
 
     def test_dedicated_authority_reports_one_object_per_sequence(self):
         authority_reader, authority_writer = os.pipe()
@@ -193,8 +324,11 @@ class RollingService(unittest.TestCase):
         process = self.start("--initialize-state")
         before = self.current()
         self.assertEqual(before["generation"], 0)
+        self.assertEqual(self.current_result()["generation"], 0)
         second = self.result(v2, 0)["incumbent"]
         self.assertEqual(second["generation"], 1)
+        second_digest = hashlib.sha256((self.store / second["object"]).read_bytes()).hexdigest()
+        self.assertEqual(second_digest, hashlib.sha256(executable.read_bytes()).hexdigest())
         promoted = self.wait_for(lambda row: row.get("event") == "candidate_committed")
         incumbent = self.wait_for(lambda row: row.get("sequence", 0) > promoted["sequence"])
         self.assertEqual(promoted["candidate_pid"], incumbent["baseline_pid"])
@@ -204,12 +338,15 @@ class RollingService(unittest.TestCase):
         self.assertEqual(rolled_back["incumbent"], second)
         failure = self.wait_for(lambda row: row.get("event") == "candidate_rolled_back")
         self.assertEqual(failure["output_artifact"], second)
+        self.assertEqual({path.name for path in self.store.glob("object-*")}, {second["object"]})
         shutil.copy2(BUILD / "shadow-worker", executable)
         third = self.result(v3, 0)["incumbent"]
         self.assertEqual(third["generation"], 3)
         self.assertNotEqual(second["object"], third["object"])
-        self.assertNotEqual((self.store / second["object"]).read_bytes(),
-                            (self.store / third["object"]).read_bytes())
+        third_digest = hashlib.sha256((self.store / third["object"]).read_bytes()).hexdigest()
+        self.assertEqual(third_digest, hashlib.sha256(executable.read_bytes()).hexdigest())
+        self.assertNotEqual(second_digest, third_digest)
+        self.assertEqual({path.name for path in self.store.glob("object-*")}, {third["object"]})
         self.assertEqual(self.current(), third)
         contender = subprocess.run(self.command(), capture_output=True, text=True, timeout=2)
         self.assertEqual(contender.returncode, 2)

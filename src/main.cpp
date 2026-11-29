@@ -470,7 +470,7 @@ std::string control_result(const char* outcome, unsigned generation, const std::
                            const shadow::ArtifactIdentity* staged = nullptr, const std::string& run_id = {}) {
     std::ostringstream out;
     out << "{\"outcome\":\"" << outcome << "\",\"generation\":";
-    if (generation) out << generation;
+    if (generation || std::string_view(outcome) == "current") out << generation;
     else out << "null";
     out << ",\"reason\":";
     json_string(out, reason);
@@ -701,10 +701,20 @@ int main(int argc, char** argv) {
         auto baseline = std::make_unique<WorkerProcess>(incumbent.executable, incumbent.mode,
                                                        incumbent.fault_after, incumbent.launch);
         if (initialize_state) store->seed(incumbent);
+        else if (store) store->reconcile_objects(incumbent.identity);
         StoredArtifact staging_artifact;
         std::unique_ptr<CommitWriter> writer;
-        bool commit_authorized = false, persistence_start_failed = false;
+        constexpr std::uint64_t storage_timeout_ns = 5000000000ULL;
+        bool commit_authorized = false, persistence_start_failed = false, storage_timed_out = false;
+        std::uint64_t stage_deadline_ns = 0, writer_deadline_ns = 0;
         std::future<void> retiring;
+        const auto retire_rolling = [&](std::unique_ptr<WorkerProcess> previous, std::string object) {
+            return std::async(std::launch::async, [&store, previous = std::move(previous),
+                                                 object = std::move(object)]() mutable {
+                previous.reset();
+                if (store) store->discard_object(object);
+            });
+        };
         std::unique_ptr<WorkerProcess> candidate;
         if (!live) candidate = std::make_unique<WorkerProcess>(worker, candidate_mode, fault_after, candidate_launch);
         std::unique_ptr<CandidateStager> stager;
@@ -727,6 +737,8 @@ int main(int argc, char** argv) {
             staging_status = {};
             staging_artifact = {};
             persistence_start_failed = false;
+            storage_timed_out = false;
+            stage_deadline_ns = monotonic_ns() + storage_timeout_ns;
             stager = std::make_unique<CandidateStager>(path,
                 std::vector<Sample>(history.begin(), history.end()), contract, candidate_launch, generation,
                 store ? &*store : nullptr);
@@ -734,8 +746,8 @@ int main(int argc, char** argv) {
             return true;
         };
         const auto finish_hook = [&]() {
-            if (!hook_result.empty() && !stager &&
-                ((!writer && !retiring.valid()) || supervisor.phase() == Phase::failed)) {
+            if (!hook_result.empty() && (storage_timed_out || (!stager &&
+                ((!writer && !retiring.valid()) || supervisor.phase() == Phase::failed)))) {
                 control->finish(hook_exit_code, hook_result);
                 hook_result.clear();
             }
@@ -799,6 +811,10 @@ int main(int argc, char** argv) {
             if (stager) {
                 staging_status = stager->status();
                 if (supervisor.phase() == Phase::warming) {
+                    if (durable && staging_status.error.empty() && monotonic_ns() >= stage_deadline_ns) {
+                        storage_timed_out = true;
+                        staging_status.error = "state_preparation_timeout";
+                    }
                     if (!staging_status.error.empty()) {
                         supervisor.reject_staging(staging_status.error);
                         control_event(telemetry, generation, i - 1, "preparation_failed", staging_status.error, staging_status);
@@ -922,7 +938,15 @@ int main(int argc, char** argv) {
                 case CommitStatus::after_rename_failed:
                     durable_commit = DurableCommit::indeterminate; persistence_reason = writer->reason(); break;
                 case CommitStatus::writing:
-                case CommitStatus::prepared: break;
+                case CommitStatus::prepared:
+                    if (monotonic_ns() >= writer_deadline_ns) {
+                        storage_timed_out = true;
+                        durable_commit = commit_authorized ? DurableCommit::indeterminate :
+                                                             DurableCommit::retryable_failure;
+                        persistence_reason = commit_authorized ? "state_pointer_publication_timeout" :
+                                                                 "state_pointer_prepare_timeout";
+                    }
+                    break;
                 }
             }
             if (persistence_start_failed) {
@@ -991,6 +1015,7 @@ int main(int argc, char** argv) {
             if (supervisor.phase() == Phase::finalizing) {
                 if (!writer) {
                     try {
+                        writer_deadline_ns = monotonic_ns() + storage_timeout_ns;
                         writer = std::make_unique<CommitWriter>(*store, staging_artifact);
                     } catch (const std::exception&) {
                         // No rename was authorized. On the next sample roll back with a fresh incumbent estimate.
@@ -999,6 +1024,7 @@ int main(int argc, char** argv) {
                 } else if (!commit_authorized && writer->status() == CommitStatus::prepared) {
                     writer->authorize();
                     commit_authorized = true;
+                    writer_deadline_ns = monotonic_ns() + storage_timeout_ns;
                 }
             } else if (writer && !commit_authorized) {
                 writer->discard();
@@ -1036,7 +1062,7 @@ int main(int argc, char** argv) {
             if (phase) phase->flush_end_ns = monotonic_ns();
             // Retire children after the decision. They cannot publish directly.
             if (rolling && supervisor.phase() == Phase::committed) {
-                retiring = std::async(std::launch::async, [previous = std::move(baseline)]() mutable { previous.reset(); });
+                retiring = retire_rolling(std::move(baseline), std::move(incumbent.identity.object));
                 baseline = std::move(candidate);
                 supervisor.adopt_committed();
                 incumbent = std::move(staging_artifact);
@@ -1048,7 +1074,8 @@ int main(int argc, char** argv) {
             if (retire_candidate || retire_baseline) {
                 const auto retirement_start_ns = monotonic_ns();
                 if (retire_candidate && rolling && !retiring.valid())
-                    retiring = std::async(std::launch::async, [previous = std::move(candidate)]() mutable { previous.reset(); });
+                    retiring = retire_rolling(std::move(candidate), supervisor.phase() == Phase::failed ?
+                                              std::string{} : staging_artifact.identity.object);
                 else if (retire_candidate) retire(candidate, candidate_timing);
                 if (retire_baseline) retire(baseline, baseline_timing);
                 const auto retirement_ns = monotonic_ns() - retirement_start_ns;
