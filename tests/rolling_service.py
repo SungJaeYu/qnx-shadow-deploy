@@ -376,15 +376,20 @@ class RollingService(unittest.TestCase):
 
     def test_recovered_worker_uses_recorded_mode_and_fault_argument(self):
         process = self.start("--initialize-state")
+        # An in-band bad estimate proves both persisted arguments at a fixed input
+        # boundary without depending on the ordering of peer exit and pipe closure.
         delayed_failure = self.manifest("delayed", artifact="delayed",
-                                        mode="crash", fault_after=30)
+                                        mode="nan", fault_after=30)
         incumbent = self.result(delayed_failure, 0)["incumbent"]
         self.stop(process)
         restarted = self.start()
         self.assertEqual(self.current(), incumbent)
+        before_fault = self.wait_for(lambda row: row.get("sequence") == 29)
+        self.assertEqual(before_fault["output_artifact"], incumbent)
+        self.assertIsNotNone(before_fault["output"])
         stop = self.wait_for(lambda row: row.get("event") == "output_stopped")
         self.assertEqual(stop["sequence"], 30)
-        self.assertEqual(stop["reason"], "baseline_worker_disconnected")
+        self.assertEqual(stop["reason"], "baseline_non_finite_output")
         self.assertIsNone(stop["output"])
         self.assertEqual(restarted.wait(timeout=2), 3)
 
