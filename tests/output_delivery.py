@@ -61,7 +61,7 @@ class OutputDelivery(unittest.TestCase):
             "send(struct.pack('=IHHii', 0x53484457, 2, 1, -1, 0)); flush()\n"
             "while data := sys.stdin.buffer.read(32):\n"
             "    _, _, _, seq, acquired, position = struct.unpack('=IHHQQd', data)\n"
-            "    if baseline and sys.argv[0].endswith('rollback-worker'):\n"
+            "    if baseline and sys.argv[0].endswith('delayed-baseline-worker'):\n"
             "        time.sleep(0.02)\n"
             "    elif not baseline and seq == 1 and sys.argv[0].endswith('controlled-worker'):\n"
             "        while not release.exists(): time.sleep(0.001)\n"
@@ -96,7 +96,7 @@ class OutputDelivery(unittest.TestCase):
     def test_delivers_exactly_the_selected_sources_through_rollback(self):
         with tempfile.TemporaryDirectory() as directory, pipe() as (source, sink):
             worker, _ = self.controlled_worker(directory)
-            worker = worker.rename(worker.with_name("rollback-worker"))
+            worker = worker.rename(worker.with_name("delayed-baseline-worker"))
             # This verifies ownership and delivery ordering. The Python worker's
             # short sleep can overshoot substantially on shared macOS runners.
             command = COMMAND + ["--worker", str(worker), "--period-ms", "400", "--deadline-ms", "300"]
@@ -218,32 +218,77 @@ class OutputDelivery(unittest.TestCase):
         self.check_write_phases(result.stderr, ["rejected"])
 
     def test_closed_authority_pipe_stops_on_commit_selection(self):
-        command = COMMAND + ["--scenario", "promote", "--qualify", "1", "--probation", "1",
-                             "--period-ms", "400", "--deadline-ms", "300"]
-        with pipe() as (source, sink):
-            fd = sink.fileno()
-            with subprocess.Popen(command + ["--output-fd", str(fd), "--phase-timing"], pass_fds=(fd,),
+        period_ms = 200
+
+        def read_row(stream):
+            self.assertTrue(select.select([stream], [], [], 3)[0], "timed out waiting for a broker row")
+            line = stream.readline()
+            self.assertTrue(line, "broker closed its stream before emitting a row")
+            return json.loads(line)
+
+        with tempfile.TemporaryDirectory() as directory, pipe() as (source, sink), pipe() as (inputs, producer):
+            worker, _ = self.controlled_worker(directory)
+            worker = worker.rename(worker.with_name("delayed-baseline-worker"))
+            output_fd, input_fd = sink.fileno(), inputs.fileno()
+            command = [DEMO, "--worker", str(worker), "--scenario", "promote", "--samples", "10",
+                       "--qualify", "1", "--probation", "2", "--period-ms", str(period_ms),
+                       "--deadline-ms", "160", "--live-range-fd", str(input_fd),
+                       "--output-fd", str(output_fd), "--phase-timing"]
+            with subprocess.Popen(command, pass_fds=(output_fd, input_fd), bufsize=0,
                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE) as process:
                 sink.close()
-                self.assertTrue(select.select([source], [], [], 3)[0])
-                first = records(source.read(512))
-                self.assertEqual([row["sequence"] for row in first], [1])
-                source.close()
-                stdout, stderr = process.communicate(timeout=3)
+                inputs.close()
+                try:
+                    self.assertEqual(read_row(process.stdout)["type"], "meta")
+                    acquired_ns = 0
+
+                    def send_input(sequence):
+                        nonlocal acquired_ns
+                        wait_ns = acquired_ns + period_ms * 1_000_000 - monotonic_ns()
+                        if wait_ns > 0:
+                            time.sleep(wait_ns / 1_000_000_000)
+                        acquired_ns = monotonic_ns()
+                        producer.write(f"mm {sequence} {acquired_ns} 10250\n".encode())
+
+                    # Give shadowing multiple chances to observe ready candidate replies.
+                    # A missed zero-wait check can delay promotion without invalidating the test.
+                    for sequence in range(1, 10):
+                        send_input(sequence)
+                        selected = read_row(process.stdout)
+                        self.assertEqual(selected["sequence"], sequence)
+                        receipt = read_row(source)
+                        self.assertEqual(receipt["sequence"], sequence)
+                        if selected["event"] == "candidate_promoted":
+                            self.assertEqual(selected["phase"], "probation")
+                            self.assertEqual(receipt["source"], "candidate")
+                            break
+                    else:
+                        self.fail("candidate never reached probation")
+
+                    source.close()
+                    send_input(sequence + 1)
+                    stdout, stderr = process.communicate(timeout=3)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
         self.assertEqual(process.returncode, 4, stderr)
-        _, _, commit_selection, summary = records(stdout)
+        commit_selection, summary = records(stdout)
+        self.assertEqual(commit_selection["sequence"], sequence + 1)
+        self.assertEqual(commit_selection["phase"], "failed")
         self.assertEqual(commit_selection["event"], "candidate_committed")
         self.assertEqual(commit_selection["source"], "candidate")
         self.assertEqual(commit_selection["authority_event"], "output_stopped")
         self.assertEqual(commit_selection["authority_source"], "none")
+        self.assertEqual(commit_selection["output_delivery_error"], "output_reader_disconnected")
         self.assertEqual(summary["phase"], "failed")
         self.assertEqual(summary["authority_source"], "none")
-        self.assertEqual(summary["selected_outputs"], 2)
-        self.assertEqual(summary["delivered_outputs"], 1)
+        self.assertEqual(summary["output_delivery_error"], "output_reader_disconnected")
+        self.assertEqual(summary["selected_outputs"], sequence + 1)
+        self.assertEqual(summary["delivered_outputs"], sequence)
         self.assertIn(b"output_reader_disconnected", stderr)
-        self.assertIn(b"last_selected_sequence=2 last_delivered_sequence=1", stderr)
-        self.check_write_phases(stderr, ["accepted", "rejected"])
+        self.assertIn(f"last_selected_sequence={sequence + 1} last_delivered_sequence={sequence}".encode(), stderr)
+        self.check_write_phases(stderr, ["accepted"] * sequence + ["rejected"])
 
     def test_full_or_closed_telemetry_pipe_does_not_stall_authority(self):
         for closed in (False, True):
