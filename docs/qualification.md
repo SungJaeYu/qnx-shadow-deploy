@@ -24,7 +24,7 @@ On a minimal image with the necessary applets in `/usr/bin/toybox`, create symli
 ```sh
 toybox=/usr/bin/toybox
 qual_path=/issue5-ram/qual-tools
-"$toybox" mkdir "$qual_path" || exit 2
+"$toybox" mkdir -m 700 "$qual_path" || exit 2
 for applet in cat cksum cp dd dirname grep mkdir mkfifo mktemp mv rm rmdir sed sleep uname; do
     if ! command -v "$applet" >/dev/null 2>&1; then
         "$toybox" ln -s "$toybox" "$qual_path/$applet" || exit 2
