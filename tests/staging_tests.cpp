@@ -1,4 +1,5 @@
 #include "shadow/staging.hpp"
+#include "../src/qnx6_mount_options.hpp"
 #include "shadow/io.hpp"
 #include <cerrno>
 #include <chrono>
@@ -66,6 +67,18 @@ void check_native_direct_exchange(const std::string& worker_path) {
 }
 #endif
 
+void check_qnx6_options_reply() {
+    using detail::check_qnx6_mount_options;
+    using detail::Qnx6MountOptions;
+    using namespace std::string_view_literals;
+    CHECK(check_qnx6_mount_options(0, "\0sync=optional,hold-eagain=1"sv) == Qnx6MountOptions::safe);
+    CHECK(check_qnx6_mount_options(0, "sync=mandatory, hold-eagain=0\0garbage"sv) == Qnx6MountOptions::safe);
+    CHECK(check_qnx6_mount_options(0, std::string(256, 'x')) == Qnx6MountOptions::unavailable);
+    CHECK(check_qnx6_mount_options(0, "sync=optional\0garbage"sv) == Qnx6MountOptions::unsafe);
+    CHECK(check_qnx6_mount_options(0, "hold-eagain=1\0garbage"sv) == Qnx6MountOptions::unsafe);
+    CHECK(check_qnx6_mount_options(EIO, "\0garbage"sv) == Qnx6MountOptions::unavailable);
+}
+
 int main(int argc, char** argv) {
     // When spawned as a worker, deliberately never complete the hello handshake.
     // This process creates no descendants and is reaped by WorkerProcess.
@@ -79,6 +92,7 @@ int main(int argc, char** argv) {
         ~Cleanup() { unlink(file.c_str()); rmdir(directory.c_str()); }
     } cleanup{path, directory};
     try {
+        check_qnx6_options_reply();
         char* resolved = realpath(argv[0], nullptr);
         if (!resolved) throw std::runtime_error("Cannot resolve test worker path");
         const std::string executable = resolved;
