@@ -10,10 +10,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from verify_output_receipts import assess_receipts, decode_record, read_receipts, validate_authority
 
 
-def latency(values):
+def latency(values, expected=None):
     ordered = sorted(values)
     indices = len(ordered)
-    return {"matched": indices, **{
+    return {"matched": indices, "expected": expected, **{
         label: round(ordered[math.ceil(indices * fraction) - 1] / 1_000_000, 6) if indices else None
         for label, fraction in (("p50_ms", .50), ("p95_ms", .95), ("p99_ms", .99), ("max_ms", 1))
     }}
@@ -62,7 +62,10 @@ def analyze(run, profile, period, deadline, requested):
     if journal_path.exists():
         for line in journal_path.read_text().splitlines():
             index, wire, planned, acquired, written = map(int, line.split())
-            if index in journal or not 1 <= index <= requested or written not in (0, 1):
+            previous = journal.get(index - 1)
+            if (index != len(journal) + 1 or index > requested or not 0 < planned <= acquired or
+                    written not in (0, 1) or (previous and (
+                        planned - previous[1] != period * 1_000_000 or acquired <= previous[2] or not previous[3]))):
                 raise ValueError("invalid producer journal")
             journal[index] = (wire, planned, acquired, written)
 
@@ -110,6 +113,7 @@ def analyze(run, profile, period, deadline, requested):
         issues.append("duplicate receipts")
     phase_by_sequence = {row["sequence"]: row for row in phases}
     selection_ns, write_ns, selected_only = [], [], []
+    telemetry_selection_count = 0
     for sequence, row in phase_by_sequence.items():
         acquired = row.get("acquired_ns")
         if sequence not in journal or journal[sequence][2] != acquired:
@@ -143,7 +147,16 @@ def analyze(run, profile, period, deadline, requested):
                 drops = int(line.rsplit("=", 1)[1])
     for sequence, row in sample_rows.items():
         if sequence not in phase_by_sequence:
+            if sequence not in journal:
+                issues.append(f"decision telemetry without producer acquisition at sequence {sequence}")
+                continue
             selection_ns.append(row["decision_offset_ns"] - row["acquired_offset_ns"])
+            telemetry_selection_count += 1
+    written_inputs = sum(row[-1] for row in journal.values())
+    accepted = summary.get("acquired_inputs")
+    write_accepted = summary.get("delivered_outputs")
+    if accepted is not None and not len(receipts) <= accepted <= written_inputs:
+        issues.append("broker accepted count disagrees with producer/receiver counts")
     result = {
         "run_id": meta.get("producer_run_id"),
         "broker_pid": status(run / "broker.pid"),
@@ -161,9 +174,17 @@ def analyze(run, profile, period, deadline, requested):
         "incumbent": summary.get("incumbent"),
         "planned": requested,
         "producer_acquired": len(journal),
-        "producer_written": sum(row[-1] for row in journal.values()),
-        "producer_unsent": requested - sum(row[-1] for row in journal.values()),
-        "broker_accepted": summary.get("acquired_inputs"),
+        "producer_written": written_inputs,
+        "producer_unsent": requested - written_inputs,
+        "producer_cadence_completions": sum(
+            right[2] - left[2] <= period * 1_000_000 for left, right in zip(journal.values(), list(journal.values())[1:])
+        ),
+        "producer_releases_one_period_late": sum(acquired - planned >= period * 1_000_000
+                                                 for _, planned, acquired, _ in journal.values()),
+        "invalid_inputs_written": [[index, wire] for index, (wire, _, _, written) in journal.items()
+                                   if written and wire != index],
+        "broker_accepted": accepted,
+        "producer_written_not_accepted": None if accepted is None else written_inputs - accepted,
         "selected": summary.get("selected_outputs"),
         "write_accepted": summary.get("delivered_outputs"),
         "received": len(receipts),
@@ -179,6 +200,8 @@ def analyze(run, profile, period, deadline, requested):
         "written_without_receipt": (summary["delivered_outputs"] - len(receipts) if summary else None),
         "selected_without_write": (summary["selected_outputs"] - summary["delivered_outputs"] if summary else None),
         "phase_records": len(phase_by_sequence),
+        "phase_records_expected": accepted,
+        "decisions_from_sample_telemetry": telemetry_selection_count,
         "telemetry_records_dropped": drops,
         "first_identity": ids.get(1),
         "last_identity": ids.get(received[-1]) if received else None,
@@ -187,11 +210,12 @@ def analyze(run, profile, period, deadline, requested):
         "decision_overruns": sum(item > deadline_ns for item in selection_ns),
         "write_return_overruns": sum(item > deadline_ns for item in write_ns),
         "receipt_check": receipt_check,
-        "release_jitter": latency(acquired - planned for _, planned, acquired, _ in journal.values()),
-        "acquired_to_decision": latency(selection_ns),
-        "acquired_to_accepted_write_return": latency(write_ns),
-        "acquired_to_independent_receipt": latency(receipt_ns),
-        "inter_receipt_gap": latency(right[0] - left[0] for left, right in zip(receipts, receipts[1:])),
+        "release_jitter": latency((acquired - planned for _, planned, acquired, _ in journal.values()), len(journal)),
+        "acquired_to_decision": latency(selection_ns, accepted),
+        "acquired_to_accepted_write_return": latency(write_ns, write_accepted),
+        "acquired_to_independent_receipt": latency(receipt_ns, len(receipts)),
+        "inter_receipt_gap": latency((right[0] - left[0] for left, right in zip(receipts, receipts[1:])),
+                                     max(len(receipts) - 1, 0)),
         "issues": issues,
     }
     return result, received, ids
@@ -221,15 +245,33 @@ def main():
         issues.append("authority does not match expected sequence prefix")
     if live["statuses"]["broker"] != broker_status or live["statuses"]["receiver"] != 0:
         issues.append("unexpected broker or receiver status")
-    if broker_status == 0 and live["statuses"]["producer"] != 0:
-        issues.append("producer failed")
-    if not (directory / "harness-status").exists():
+    if broker_status == 0 and (live["statuses"]["producer"] != 0 or
+                               live["producer_acquired"] != count or live["producer_written"] != count):
+        issues.append("producer did not complete the declared workload")
+    if live["statuses"]["telemetry"] != 0 or (int(plan["stage_after"]) and live["statuses"]["control"] != 0):
+        issues.append("telemetry/control collector failed")
+    capture_status = directory / "harness-status"
+    if not capture_status.exists() or capture_status.read_text().strip() != "captured":
         issues.append("capture did not finish")
+    expected_fault_cases = {"malformed", "reader-loss", "saturation", "crash-restart"}
+    for run in (live, restart):
+        if run and (run is restart or scenario not in expected_fault_cases):
+            if run["receipt_check"]["status"] == "fail":
+                issues.append("receipt verifier rejected successful delivery")
+    if scenario == "malformed" and live["invalid_inputs_written"] != [[21, 22]]:
+        issues.append("producer did not prove a malformed input was written in slot 21")
+    if scenario != "malformed" and live["invalid_inputs_written"]:
+        issues.append("unplanned invalid inputs written")
     control = live["controls"]
     expected = {
         "incompatible": ("rejected", "manifest_contract_mismatch", 2),
         "delay": ("rejected", "deadline_exceeded", 2),
     }
+    load_status = directory / "load-status"
+    load_verified = False
+    if load_status.exists():
+        load_verified = {"alive_before_run=yes", "alive_after_run=yes"}.issubset(load_status.read_text().splitlines())
+    performance_load_unproven = int(plan["load_processes"]) > 0 and not load_verified
     needs_activation = False
     if scenario in expected:
         outcome, reason, code = expected[scenario]
@@ -278,12 +320,24 @@ def main():
                     or not restart or restart["issues"] or restart_sequences != list(range(1, 21))
                     or set(restart_ids.values()) != {("temperature-v3", 2)}
                     or not restart["run_id"] or restart["run_id"] == live["run_id"]
-                    or any(restart["statuses"][job] != 0 for job in ("broker", "receiver", "producer"))):
+                    or restart["producer_written"] != 20 or restart["producer_acquired"] != 20
+                    or restart["invalid_inputs_written"]
+                    or any(restart["statuses"][job] != 0 for job in ("broker", "receiver", "producer", "telemetry"))):
                 issues.append("successive commits and pinned restart were not both proven")
         elif live["last_identity"] != (f"{profile}-v2", 1):
             issues.append("committed candidate does not own the final receipt")
 
-    timing_incomplete = any(run and (not run["received"] or not run["phase_records"]) for run in (live, restart))
+    timing_incomplete = any(
+        run and (not run["received"] or run["phase_records_expected"] != run["phase_records"] or
+                 any(metric["expected"] is None or metric["matched"] != metric["expected"] for metric in
+                     (run["acquired_to_decision"], run["acquired_to_accepted_write_return"],
+                      run["acquired_to_independent_receipt"])))
+        for run in (live, restart)
+    )
+    receiver_inconclusive = any(
+        run and (run is restart or scenario not in expected_fault_cases) and
+        run["receipt_check"]["status"] == "inconclusive" for run in (live, restart)
+    )
     timing_overrun = any(run and (run["received_late"] or run["decision_overruns"] or run["write_return_overruns"])
                          for run in (live, restart))
     result = {
@@ -299,8 +353,12 @@ def main():
         "live": live,
         "restart": restart,
     }
+    result["receiver_verification_incomplete"] = receiver_inconclusive
+    result["performance_load_unproven"] = performance_load_unproven
     print(json.dumps(result, indent=2))
-    return 1 if issues or timing_overrun else 77 if needs_activation else 0
+    if issues or timing_overrun:
+        return 1
+    return 77 if needs_activation or timing_incomplete or receiver_inconclusive or performance_load_unproven else 0
 
 
 if __name__ == "__main__":

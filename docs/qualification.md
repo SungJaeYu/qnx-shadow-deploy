@@ -24,7 +24,7 @@ sh "$kit/tools/qualification/run.sh" range "$kit/bin" "$capture" \
 python3 tools/qualification/summarize.py CAPTURE_DIR
 ```
 
-Collector exit zero means child status files were captured. The analyzer reports scenario and timing separately. Its exits are 0 for a verified scenario with no observed overrun, 1 for verification failure or observed overrun, and 77 when the intended fault lacks activation evidence. A run with incomplete phase traces can show a functional outcome and reports incomplete timing. Preserve the earliest failure or blocked capture.
+Collector exit zero means child status files were captured. The analyzer reports scenario and timing separately. Its exits are 0 for a verified scenario with complete timing coverage and no observed overrun, 1 for verification failure or observed overrun, and 77 for incomplete timing, delivery, or fault-activation evidence. A run with incomplete phase traces can show a functional outcome and reports incomplete timing. Preserve the earliest failure or blocked capture.
 
 ## Cases
 
@@ -44,7 +44,7 @@ Replace `range` in the collector command with a case below. Normal settings are 
 | `reader-loss` | 65 | Close the independent receiver immediately after receipt 20. Verify broker disconnect and no later receipts. |
 | `saturation` | 512 | Gate only the telemetry reader until producer completion. Require an actual drop counter and full independent receipt coverage. |
 | `budget` | 100 | 20 ms period, 10 ms budget, 7.5 ms IPC, idle. Use distinct directories for at least three runs. |
-| `loaded` | 100 | Same 20/10 workload under one continuously runnable shell loop. Use distinct directories for paired runs. |
+| `loaded` | 100 | Same 20/10 workload under one continuously runnable shell loop observed before and after the broker run. No affinity is set. Use distinct directories for paired runs. |
 | `loaded-nominal` | 100 | Controlled interference at 50/30. |
 
 A restart on a volatile mount exercises persistence across process lifetimes. Physical power-loss recovery, cable unplug, real sensor integration, and SDK-specific kernel SEND boundary tests have their own fixtures. Emulated QNX runs establish guest behavior. Pi runs with synthetic inputs show the on-target CPU, scheduler, and IPC path.

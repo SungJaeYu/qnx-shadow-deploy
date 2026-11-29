@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Exercise qualification dispositions without relying on scheduler timing."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+ANALYZER = Path(__file__).resolve().parents[1] / "tools/qualification/summarize.py"
+PERIOD = 50_000_000
+DEADLINE = 30_000_000
+ORIGIN = 1_000_000_000
+
+
+def jsonl(path, rows):
+    path.write_text("".join(json.dumps(row, separators=(",", ":")) + "\n" for row in rows))
+
+
+def fixture(directory, case, omit_phases=(), tamper_receipt=False, late=False):
+    live = directory / "live"
+    live.mkdir(parents=True)
+    reader_loss = case == "reader-loss"
+    planned, acquired, received = (65, 21, 20) if reader_loss else (2, 2, 2)
+    (directory / "source.sha").write_text("a" * 40 + "\n")
+    (directory / "uname.txt").write_text("test host\n")
+    (directory / "plan").write_text(f"case={case}\nprofile=range\nperiod_ms=50\ndeadline_ms=30\n"
+                                  f"samples={planned}\nstage_after={0 if reader_loss else 1}\nload_processes=0\n")
+    (directory / "harness-status").write_text("captured\n")
+    for job, code in {"broker": 4 if reader_loss else 0, "producer": 1 if reader_loss else 0,
+                      "receiver": 0, "telemetry": 0, "control": 0}.items():
+        (live / f"{job}.status").write_text(f"{code}\n")
+    if not reader_loss:
+        (live / "v2.status").write_text("0\n")
+        jsonl(live / "v2.result", [{"outcome": "committed"}])
+    rows = [{"type": "meta", "requested_inputs": planned, "deadline_ms": 30, "period_ms": 50,
+             "deployment": "continuous", "producer_run_id": "test-run", "input_source": "live-range-mm"}]
+    phases, receipts, acquisitions = [], [], []
+    error = "output_reader_disconnected" if reader_loss else None
+    for seq in range(1, acquired + 1):
+        offset = (seq - 1) * PERIOD
+        stamp = ORIGIN + offset
+        delivered = seq <= received
+        generation = int(seq == 2 and not reader_loss)
+        artifact = {"label": "range-v2" if generation else "baseline", "generation": generation,
+                    "object": "generation-1" if generation else "baseline"}
+        acquisitions.append(f"{seq} {seq} {stamp} {stamp} 1\n")
+        rows.append({"type": "sample", "sequence": seq, "acquired_offset_ns": offset,
+                     "decision_offset_ns": offset + 100, "acquired_ns": stamp, "publication_miss": False,
+                     "source": "candidate" if generation else "baseline", "output": 10.25,
+                     "output_artifact": artifact, "output_delivered": delivered,
+                     "output_delivery_error": None if delivered else error})
+        if seq not in omit_phases:
+            phases.append({"type": "phase_timing", "sequence": seq, "acquired_ns": stamp,
+                           "selected_ns": stamp + 100, "authority_write_start_ns": stamp + 200,
+                           "authority_write_end_ns": stamp + 210,
+                           "authority_write_outcome": "accepted" if delivered else "rejected"})
+        if delivered:
+            output = {"type": "authoritative_output", "schema": 1, "sequence": seq,
+                      "producer_run_id": "wrong-run" if tamper_receipt else "test-run",
+                      "source": rows[-1]["source"], "position_m": 10.25, "output_artifact": artifact,
+                      "deadline_ns": stamp + DEADLINE}
+            receipts.append(f"{stamp + (DEADLINE + 1 if late else 220)} {json.dumps(output)}\n")
+    rows.append({"type": "summary", "acquired_inputs": acquired, "selected_outputs": acquired,
+                 "delivered_outputs": received, "last_delivered_sequence": received,
+                 "last_selected_sequence": acquired, "output_delivery_error": error,
+                 "telemetry_records_dropped": 0, "timing_origin_ns": ORIGIN})
+    jsonl(live / "telemetry.jsonl", rows)
+    jsonl(live / "broker.stderr", phases)
+    (live / "authority.receipts").write_text("".join(receipts))
+    (live / "producer.log").write_text("".join(acquisitions))
+
+
+def run(root, name, code, timing, case="range", **changes):
+    directory = root / name
+    fixture(directory, case, **changes)
+    result = subprocess.run([sys.executable, str(ANALYZER), str(directory)], capture_output=True, text=True)
+    assert result.returncode == code, (result.returncode, result.stderr, result.stdout)
+    report = json.loads(result.stdout)
+    assert report["timing_status"] == timing, report
+    return report
+
+
+with tempfile.TemporaryDirectory() as temp:
+    root = Path(temp)
+    run(root, "complete", 0, "no_overrun_observed")
+    run(root, "tampered", 1, "no_overrun_observed", tamper_receipt=True)
+    run(root, "late", 1, "observed_overrun", late=True)
+    for name, excluded in (("no-phase", (1, 2)), ("partial-phase", (1,))):
+        report = run(root, name, 77, "incomplete", omit_phases=excluded)
+        assert report["live"]["acquired_to_decision"]["matched"] == 2
+        assert report["live"]["acquired_to_accepted_write_return"]["matched"] == 2 - len(excluded)
+    report = run(root, "reader-loss", 0, "no_overrun_observed", case="reader-loss")
+    assert report["live"]["received"] == 20 and report["scenario_status"] == "pass"

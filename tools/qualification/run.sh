@@ -42,6 +42,7 @@ out=$(cd "$3" && pwd -P)
 cp "$environment" "$out/environment.txt"
 uname -a >"$out/uname.txt"
 printf '%s\n' "$source_sha" >"$out/source.sha"
+cksum "$0" >"$out/collector.cksum"
 printf 'case=%s\nprofile=%s\nperiod_ms=%s\ndeadline_ms=%s\nsamples=%s\nqualify=%s\nprobation=%s\nstage_after=%s\nload_processes=%s\nlaunch=standard\n' \
     "$scenario" "$profile" "$period" "$deadline" "$count" "$qualify" "$probation" "$stage" "$load" >"$out/plan"
 printf 'source_tree=%s\n' "${SHADOW_QUAL_SOURCE_TREE:-declared-clean}" >>"$out/plan"
@@ -157,16 +158,27 @@ run_broker() {
         --phase-timing "$@" >"$run/broker.argv"
     if [ "$first_stage" -gt 0 ]; then
         (
-            IFS= read -r line || exit 77
-            "$bin/shadowctl" --socket "$pipes/control" deploy "$out/v2.manifest" --wait --timeout-ms 4000 \
-                >"$run/v2.result" 2>"$run/v2.stderr" && code=0 || code=$?
-            printf '%s\n' "$code" >"$run/v2.status"
-            if [ "$second_stage" -gt 0 ]; then
-                IFS= read -r line || exit 77
-                "$bin/shadowctl" --socket "$pipes/control" deploy "$out/v3.manifest" --wait --timeout-ms 4000 \
-                    >"$run/v3.result" 2>"$run/v3.stderr" && code=0 || code=$?
-                printf '%s\n' "$code" >"$run/v3.status"
-            fi
+            ctl_pid=
+            cancel_control() {
+                if [ -n "$ctl_pid" ]; then
+                    kill -TERM "$ctl_pid" 2>/dev/null || :
+                    wait "$ctl_pid" 2>/dev/null || :
+                fi
+                exit 77
+            }
+            trap cancel_control TERM HUP INT
+            submit() {
+                IFS= read -r marker || return 77
+                "$bin/shadowctl" --socket "$pipes/control" deploy "$out/$1.manifest" --wait --timeout-ms 4000 \
+                    >"$run/$1.result" 2>"$run/$1.stderr" &
+                ctl_pid=$!
+                code=0
+                wait "$ctl_pid" || code=$?
+                ctl_pid=
+                printf '%s\n' "$code" >"$run/$1.status"
+            }
+            submit v2
+            if [ "$second_stage" -gt 0 ]; then submit v3; fi
         ) <"$pipes/deploy" &
         control=$!
         pids="$pids $control"
@@ -237,6 +249,8 @@ if [ "$load" -eq 1 ]; then
     (while :; do :; done) &
     stress=$!
     pids="$pids $stress"
+    printf 'pid=%s\n' "$stress" >"$out/load-status"
+    if kill -0 "$stress" 2>/dev/null; then printf 'alive_before_run=yes\n' >>"$out/load-status"; fi
 fi
 case $scenario in
     rolling|crash-restart)
@@ -263,4 +277,7 @@ case $scenario in
     rollback) run_broker "$out/live" "$count" "$stage" 42 ;;
     *) run_broker "$out/live" "$count" "$stage" 0 ;;
 esac
+if [ "$load" -eq 1 ] && kill -0 "$stress" 2>/dev/null; then
+    printf 'alive_after_run=yes\n' >>"$out/load-status"
+fi
 printf '%s\n' captured >"$out/harness-status"
