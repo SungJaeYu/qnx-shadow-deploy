@@ -1,0 +1,31 @@
+[-optional]
+[image=0x80000]
+[virtual=aarch64le,raw -compress] boot = {
+    @SYMBOLS@ startup-bcm2711-rpi4 @START_VERBOSE@ -D miniuart -u reg -r 0,4096,1
+    [@KERNEL_SYMBOLS@module=gicv2] PATH=/proc/boot:/sbin:/bin:/usr/bin:/usr/sbin:/opt/shadowdeploy LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib procnto-smp-instr @KERNEL_VERBOSE@
+}
+
+[+script] startup-script = {
+    SYSNAME=nto
+    TERM=vt100
+    PATH=/proc/boot:/sbin:/bin:/usr/bin:/usr/sbin:/opt/shadowdeploy
+    procmgr_symlink ../../proc/boot/ldqnx-64.so.2 /usr/lib/ldqnx-64.so.2
+    pipe
+    kpipe -w1
+    slogger2
+    mqueue
+
+    devc-serminiuart -b115200 -c500000000 -e -F -u1 0xfe215000,125
+    waitfor /dev/ser1 5
+    reopen /dev/ser1
+    display_msg "ShadowDeploy QNX Pi 4 @MODE@"
+    i2c-bcm2711 -p0xfe804000 --b100000 --u1
+    waitfor /dev/i2c1 5
+@MODE_STARTUP@
+}
+
+[uid=0 gid=0]
+[type=link] /bin/sh=/bin/ksh
+[type=link] /tmp=/dev/shmem
+[type=link] /dev/console=/dev/ser1
+[type=link] /var/log=/tmp

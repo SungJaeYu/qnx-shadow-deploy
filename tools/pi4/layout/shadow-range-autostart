@@ -1,0 +1,7 @@
+#!/bin/ksh
+umask 077
+/opt/shadowdeploy/shadow-range-run >/tmp/shadow-events.ndjson 2>/tmp/shadow-range.err
+rc=$?
+echo "$rc" >/tmp/shadow-range.status
+echo "VL53L0X run exited with status $rc. Inspect /tmp/shadow-events.ndjson and /tmp/shadow-range.err."
+exit "$rc"

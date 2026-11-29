@@ -197,12 +197,19 @@ ctest --test-dir build-sanitize --output-on-failure
 
 Under heavy scheduling interference, a timing scenario may fail closed. Preserve the failed log and record host load before interpreting the result. Do not relax thresholds silently or turn a failed run into a success claim.
 
+## Physical QNX evidence
+
+The [physical campaign summary](evaluator.md#physical-qnx-qualification-example)
+links to the published results for the deterministic-trace matrix on a Pi 4B
+at revision `6474d5a`. The dated guest timing failures above remain part of
+the evidence for their original configurations.
+
 ## Remaining validation gates
 
 1. Reproduce the installation with QSC 2.0.4+ on a supported x86-64 development host and capture fresh compiler output. Cached release membership and inspected guest provenance passed; independent catalog signature validation and a whole-filesystem integrity audit were not performed.
-2. Observe the SEND/REPLY timeout and cleanup matrix at the default IPC budget and broaden cancellation/unblock interleavings near the deadline.
-3. Resolve remaining default-budget timing failures under the declared workloads and validate timing independently on the physical target.
-4. Validate the dedicated output receiver and repeated deployments at target load. Set hardware resource budgets and resolve producer telemetry and retirement isolation.
+2. Observe the gated SEND/REPLY timeout and cleanup matrix on the physical target and broaden cancellation/unblock interleavings near the deadline.
+3. Characterize timing and set resource budgets for the intended hardware, runtime configuration, and application workloads.
+4. Verify external delivery and recovery behavior for the intended output receiver and telemetry transport.
 5. Verify live sensor input, GPIO indication, and Ethernet relay on Pi 4B. Retain the board trace and build configuration.
 
 See [QNX setup](qnx-setup.md) and [the roadmap](roadmap.md). No competition submission or target verification is implied by the host CI badge or screenshot.

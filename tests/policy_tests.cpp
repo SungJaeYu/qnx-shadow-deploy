@@ -177,6 +177,25 @@ int main() {
             CHECK(tick(g, 4).phase == Phase::probation);
             CHECK(tick(g, 5).phase == Phase::committed); CHECK(!g.needs_baseline());
         }},
+        {"delivery failure ends authority at promotion and commit boundaries", [] {
+            for (const auto sequence : {3u, 5u}) {
+                Supervisor g(quick());
+                for (unsigned i = 1; i < sequence; ++i) tick(g, i);
+                const auto selected = tick(g, sequence);
+                const auto promotion = sequence == 3;
+                CHECK(selected.phase == (promotion ? Phase::probation : Phase::committed));
+                CHECK(selected.event == (promotion ? "candidate_promoted" : "candidate_committed"));
+                const auto stopped = g.stop_output("output_reader_disconnected");
+                CHECK(g.phase() == Phase::failed && stopped.phase == Phase::failed);
+                CHECK(stopped.source == Source::none && !stopped.output);
+                CHECK(stopped.event == "output_stopped" && stopped.reason == "output_reader_disconnected");
+                CHECK(selected.source == Source::candidate && selected.output);
+                CHECK(selected.output->sequence == sequence);
+                CHECK(selected.reason == (promotion ? "qualification_passed" : "probation_passed"));
+                CHECK(!g.needs_baseline() && !g.needs_candidate());
+                CHECK(!tick(g, sequence + 1).output);
+            }
+        }},
         {"bad candidate never gains authority", [] {
             Supervisor g(quick()); auto s = sample(1); auto c = ok(s, 10001);
             auto d = g.step(s, ok(s), c); CHECK(d.phase == Phase::rejected);

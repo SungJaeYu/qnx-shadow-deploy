@@ -118,7 +118,50 @@ def check_cancel_precedes_candidate_inspection():
         assert sent.exists(), "controller inspected the candidate PID before sending cancel"
 
 
+def check_delayed_telemetry_cleanup():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        out = root / "run"
+        (root / "candidate.manifest").write_text("executable=unused\n")
+        (root / "input.mm").touch()
+        meta = '{"type":"meta","baseline_pid":424242}'
+        broker = root / "shadow-demo"
+        broker.write_text(f"#!/bin/sh\nprintf '%s\\n' '{meta}'\n")
+        broker.chmod(0o755)
+        logger = root / "cat"
+        logger.write_text(
+            f"#!{sys.executable}\n"
+            "import os, sys, time\n"
+            "from pathlib import Path\n"
+            "data = sys.stdin.buffer.read()\n"
+            "broker_exit = Path(os.environ['SHADOW_TEST_BROKER_EXIT'])\n"
+            "deadline = time.monotonic() + 5\n"
+            "while not broker_exit.exists() and time.monotonic() < deadline:\n"
+            "    time.sleep(0.01)\n"
+            "assert broker_exit.exists(), 'parent did not record broker exit'\n"
+            "time.sleep(0.3)\n"
+            "sys.stdout.buffer.write(data)\n"
+        )
+        logger.chmod(0o755)
+        receiver = root / "receiver"
+        receiver.write_text('#!/bin/sh\nexec /bin/cat > "$1"\n')
+        receiver.chmod(0o755)
+        run = subprocess.run(
+            ["sh", str(DRIVER), str(root), str(out)],
+            env={**os.environ, "PATH": f"{root}:{os.environ['PATH']}",
+                 "SHADOW_TEST_BROKER_EXIT": str(out / "exit"),
+                 "SHADOW_AUTHORITY_RECEIVER": str(receiver),
+                 "SHADOW_ISSUE5_TRACE": str(root / "input.mm")},
+            capture_output=True, text=True, timeout=10,
+        )
+        assert run.returncode == 1, (run.stdout, run.stderr)
+        assert (out / "exit").read_text() == "0\n"
+        assert (out / "cycles.jsonl").read_text() == f"{meta}\n", run.stderr
+        assert 'broker finished before "sequence":20,' in run.stderr, run.stderr
+
+
 if __name__ == "__main__":
+    check_delayed_telemetry_cleanup()
     check_cancel_precedes_candidate_inspection()
     check_interrupted_cleanup([])
     check_interrupted_cleanup(["--qnx-guest-profile"])

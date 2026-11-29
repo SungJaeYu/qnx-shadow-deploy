@@ -36,11 +36,12 @@ Acceptance: attach a candidate after the baseline has processed live input, show
 - [x] Exercise native timeout/worker exit, cancellation/retry, six replay rejections and connection/process cleanup in QEMU.
 - [x] Run the gated SEND/REPLY matrix at the 112.5 ms functional budget in QEMU.
 - [x] Check in the short English recap of the recorded same-broker QEMU lifecycle.
-- [ ] Repeat the native IPC matrix at its default budget and the lifecycle under declared target load.
+- [x] Qualify repeated deployment, rollback, cleanup, and on-time authority delivery with a deterministic trace under declared physical load on the Pi 4B example. [Qualification result](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/5#issuecomment-7251293048)
+- [ ] Repeat the gated native IPC matrix on the physical target.
 - [ ] Verify the live Pi 4B sensor, LED and Ethernet relay.
 
 The [pre-board campaign](evidence/qnx-preboard-campaign-2026-11-26.md)
-records the QEMU observations and remaining acceptance gates.
+records the historical QEMU observations. See the [physical result and scope](evaluator.md#physical-qnx-qualification-example) for later board evidence.
 
 Acceptance: the repository's target support claims match captured QNX execution, and the public video demonstrates the final behavior.
 
