@@ -929,7 +929,7 @@ int main(int argc, char** argv) {
             admitted_this_sample = false;
 #ifdef __APPLE__
             auto now = monotonic_ns();
-            while (application_input && now < next_release && !interrupted) {
+            while (application_input && !observe && now < next_release && !interrupted) {
                 // Readiness is a timer hint. Consume and classify input only after release.
                 pollfd input{application_fd, POLLIN, 0};
                 const auto timeout_ms = static_cast<int>((next_release - now + 999999) / 1000000);
@@ -942,7 +942,10 @@ int main(int argc, char** argv) {
 #else
             const auto now = monotonic_ns();
 #endif
-            if (now < next_release) std::this_thread::sleep_for(std::chrono::nanoseconds(next_release - now));
+            if (now < next_release) {
+                if (observe && application_input) wait_monotonic_until(next_release);
+                else std::this_thread::sleep_for(std::chrono::nanoseconds(next_release - now));
+            }
             if (interrupted) break;
             if (retiring.valid() && retiring.wait_for(std::chrono::nanoseconds::zero()) == std::future_status::ready)
                 retiring.get();
