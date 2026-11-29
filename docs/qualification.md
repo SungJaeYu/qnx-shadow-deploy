@@ -11,7 +11,33 @@ tools/qualification/package.sh BUILD_DIR NEW_KIT_DIR "$build_source_sha" build-d
 (cd NEW_KIT_DIR && shasum -a 256 -c SHA256SUMS)
 ```
 
-Use a native kit for the target architecture and OS. QNX binaries need the loader `ldqnx-64.so.2` and matching SDK runtime libraries reported by target `ldd`. Confirm the mount is writable, executable and supports FIFOs and local AF_UNIX sockets. Use the QEMU guest's `/data` or the Pi fixture's designated RAM filesystem such as `/issue5-ram`. Keep capture paths short enough for local sockets. The target needs `sh`, `cat`, `dd`, `sed`, `grep`, `cksum`, `mktemp`, `mkfifo`, `sleep`, and `uname`. Use the target's established transfer path and verify the kit hash. Preserve prior captures. The collector renders executable-absolute manifests on target.
+Use a native kit for the target architecture and OS. QNX binaries need the loader `ldqnx-64.so.2` and the matching SDK runtime libraries. Check dependencies with target `ldd` where available. Verify the kit hash after transfer and keep prior captures. The collector renders executable-absolute manifests on target.
+
+The collector uses a POSIX `sh` and these external commands in `PATH`: `cat`, `cksum`, `cp`, `dd`, `dirname`, `grep`, `mkdir`, `mkfifo`, `mktemp`, `mv`, `rm`, `rmdir`, `sed`, `sleep`, and `uname`. The shell must provide `command`, `kill`, `pwd`, `read`, `test`, `trap`, and `wait`. An installed Toybox binary does not put all its applet names in `PATH`. For example, a Pi collector launch stopped before capture creation when `dirname` was absent.
+
+### Minimal QNX images
+
+Choose an existing writable, executable volume that supports FIFOs and local AF_UNIX sockets. Keep the path short enough for the socket pathname. Use the guest's `/data` or a designated QNX6 RAM volume such as `/issue5-ram` on Pi. On the tested 2 GB Pi 4B boot, `/issue5-ram` began as a read-only mountpoint and `/dev/ram0` was absent. The operator started `/sbin/devb-ram ram capacity=1 blk ramdisk=64m,cache=512k,vnode=256`, verified the new device, formatted that new RAM device with `mkqnx6fs -q /dev/ram0`, and mounted it with `mount -t qnx6 /dev/ram0 /issue5-ram`. Only format a verified newly created RAM device. This setup wrote to RAM, and data needs export before reboot. [QNX RAM disk reference](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.utilities/topic/d/devb-ram.html), [Power-Safe filesystem reference](https://qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.user_guide/topic/fsystems_QNX6_filesystem.html).
+
+On a minimal image with the necessary applets in `/usr/bin/toybox`, create symlinks for missing commands in a new private directory on that RAM volume. Run this in the dedicated shell that will launch the collector. The directory is intentionally new so the command keeps existing runs intact.
+
+```sh
+toybox=/usr/bin/toybox
+qual_path=/issue5-ram/qual-tools
+"$toybox" mkdir "$qual_path" || exit 2
+for applet in cat cksum cp dd dirname grep mkdir mkfifo mktemp mv rm rmdir sed sleep uname; do
+    if ! command -v "$applet" >/dev/null 2>&1; then
+        "$toybox" ln -s "$toybox" "$qual_path/$applet" || exit 2
+    fi
+done
+PATH="$qual_path:$PATH"
+export PATH
+for applet in cat cksum cp dd dirname grep mkdir mkfifo mktemp mv rm rmdir sed sleep uname; do
+    command -v "$applet" >/dev/null 2>&1 || { printf 'Missing collector command %s\n' "$applet" >&2; exit 2; }
+done
+```
+
+The standard collector uses an AF_UNIX control socket for every case. If the QNX image lacks the socket service, use the matching licensed SDK components and their runtime dependencies. On the tested minimal Pi image, the operator staged the random service and its crypto dependencies on RAM, used a reversible configuration path to the staged `qcrypto.conf`, and started `random` with the overlay libraries in its `LD_LIBRARY_PATH`. Both random device paths appeared and an actual 32-byte read from `/dev/urandom` succeeded. The operator then started the staged `io-sock -o bootverbose` with the same libraries available. No Ethernet driver or network connection was used. This sequence confirmed `/dev/socket` appeared. Verify AF_UNIX bind and connect separately by checking a staged collector case reaches broker startup and receives a `shadowctl` result. The required services and files are already present on some images. [QNX random service](https://qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.utilities/topic/r/random.html), [QNX io-sock reference](https://qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.utilities/topic/i/io-sock.html).
 
 Prepare an environment file for hardware/model, QNX release and BSP or host release, VM resources if applicable, clock resolution if available, build/toolchain provenance, filesystem, load, scheduling and affinity. These cases use standard worker launch. The x86-only restricted launch profile cannot run the application examples.
 
