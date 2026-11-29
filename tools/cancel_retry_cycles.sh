@@ -18,6 +18,7 @@ case "$samples" in
     *) echo 'Sample count must be 640 or 10000.' >&2; exit 2 ;;
 esac
 period_ms=${SHADOW_PERIOD_MS:-20}
+fifo_drain_poll_limit=100
 # Keep the normal run guard and allow longer configured periods on extended runs.
 run_poll_limit=$(awk -v samples="$samples" -v period="$period_ms" 'BEGIN {
     polls = samples * period / 50 + 2400
@@ -105,6 +106,13 @@ cleanup() {
     rm -f "$fifo"
     if [ -n "${SHADOW_AUTHORITY_RECEIVER:-}" ]; then
         stop_child "$receiver"
+        # Once the broker has closed its writer, let the logger drain pending evidence.
+        attempts=0
+        while [ -s "$out/exit" ] && kill -0 "$logger" 2>/dev/null &&
+                [ "$attempts" -lt "$fifo_drain_poll_limit" ]; do
+            attempts=$((attempts + 1))
+            sleep 0.05
+        done
         stop_child "$logger"
         rm -f "$authority_fifo" "$telemetry_fifo"
     fi
@@ -120,8 +128,8 @@ wait_record() {
     attempts=0
     while ! row=$("$@"); do
         [ "$attempts" -lt "$limit" ] || fail "waiting for $description"
-        if summary_seen || ! kill -0 "$broker" 2>/dev/null; then
-            # Recheck after seeing summary in case the requested row arrived during polling.
+        if summary_seen || telemetry_finished; then
+            # Read once more after the writer has finished publishing telemetry.
             row=$("$@") || fail "broker finished before $description"
             break
         fi
@@ -176,8 +184,13 @@ wait_retired() {
     done
 }
 
+telemetry_finished() {
+    # The receipt-mode logger can append buffered rows after the broker exits.
+    ! kill -0 "${logger:-$broker}" 2>/dev/null
+}
+
 summary_seen() {
-    tail -n 1 "$log" | egrep -q '^\{"type":"summary"'
+    tail -n 1 "$log" | awk 'index($0, "{\"type\":\"summary\"") == 1 { found=1 } END { exit !found }'
 }
 
 SHADOW_CANDIDATE="$(pwd -P)/shadow-candidate" awk '
@@ -222,7 +235,7 @@ control() {
 
     # The parent watchdog bounds this wait. Inspect only the last trace row.
     while ! summary_seen; do
-        if ! kill -0 "$broker" 2>/dev/null; then
+        if telemetry_finished; then
             summary_seen || fail 'broker finished before summary'
             break
         fi
@@ -270,7 +283,7 @@ while kill -0 "$controller" 2>/dev/null; do
         printf '%s\n' "$code" > "$out/exit"
         [ "$code" -eq 0 ] || fail "broker exited with $code"
     fi
-    if [ "$attempts" -eq 200 ] && ! egrep -q '"type":"meta"' "$log"; then
+    if [ "$attempts" -eq 200 ] && ! awk 'index($0, "\"type\":\"meta\"") { found=1; exit } END { exit !found }' "$log"; then
         fail 'broker startup or FIFO rendezvous timed out'
     fi
     [ "$attempts" -lt "$run_poll_limit" ] || fail 'controller exceeded run timeout'
@@ -279,12 +292,12 @@ while kill -0 "$controller" 2>/dev/null; do
 done
 if wait "$controller"; then code=0; else code=$?; fi
 controller=
-[ "$code" -eq 0 ] && egrep -q '^final [0-9][0-9]*$' "$out/retirement" ||
+[ "$code" -eq 0 ] && awk '/^final [0-9]+$/ { found=1; exit } END { exit !found }' "$out/retirement" ||
     fail 'controller did not complete'
 if [ -n "$receiver" ]; then
     attempts=0
     while kill -0 "$receiver" 2>/dev/null || kill -0 "$logger" 2>/dev/null; do
-        [ "$attempts" -lt 100 ] || fail 'receiver or telemetry logger did not finish after broker exit'
+        [ "$attempts" -lt "$fifo_drain_poll_limit" ] || fail 'receiver or telemetry logger did not finish after broker exit'
         attempts=$((attempts + 1))
         sleep 0.05
     done
