@@ -12,6 +12,9 @@ struct Contract {
     unsigned qualification_samples = 20;
     unsigned probation_samples = 40;
     std::uint64_t period_ns = 20000000;
+    double residual_allowance_m = 1.0;
+    unsigned residual_excess_samples = 5;
+    bool residual_demo_lag = true;
 };
 enum class Phase { idle, warming, shadowing, probation, committed, rejected, rolled_back, failed };
 enum class Source { none, baseline, candidate };
@@ -21,7 +24,7 @@ std::string check_observation(const Sample&, const Observation&, const std::opti
                               const Contract&, std::uint64_t receipt_origin_ns);
 class PositionResidualMonitor {
 public:
-    bool accepts(const Sample& sample, const Estimate& estimate, std::uint64_t interval_ns);
+    bool accepts(const Sample& sample, const Estimate& estimate, std::uint64_t interval_ns, const Contract& contract);
 private:
     std::optional<double> filter_lag_allowance_m_;
     unsigned consecutive_excesses_ = 0;

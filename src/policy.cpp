@@ -19,22 +19,24 @@ bool has_rollback_margin(const Estimate& baseline, const Estimate& candidate,
 } // namespace
 
 bool PositionResidualMonitor::accepts(const Sample& sample, const Estimate& estimate,
-                                      std::uint64_t interval_ns) {
+                                      std::uint64_t interval_ns, const Contract& contract) {
+    double limit_m = contract.residual_allowance_m;
     // Alpha 0.25 is the slowest supported demo filter. The allowance decays
     // like that filter after a long acquisition interval.
-    constexpr double lag_retention = 0.75;
-    constexpr double residual_slack_m = 1.0;
-    constexpr unsigned excess_limit = 5;
-    const double movement_m = motion_allowance_m(interval_ns);
-    filter_lag_allowance_m_ = lag_retention *
-        (filter_lag_allowance_m_.value_or(3.0 * movement_m) + movement_m);
+    if (contract.residual_demo_lag) {
+        constexpr double lag_retention = 0.75;
+        const double movement_m = motion_allowance_m(interval_ns);
+        filter_lag_allowance_m_ = lag_retention *
+            (filter_lag_allowance_m_.value_or(3.0 * movement_m) + movement_m);
+        limit_m += *filter_lag_allowance_m_;
+    }
     const double residual_m = std::abs(estimate.position_m - sample.position_m);
-    if (residual_m <= residual_slack_m + *filter_lag_allowance_m_) {
+    if (residual_m <= limit_m) {
         consecutive_excesses_ = 0;
-    } else if (consecutive_excesses_ < excess_limit) {
+    } else if (consecutive_excesses_ < contract.residual_excess_samples) {
         ++consecutive_excesses_;
     }
-    return consecutive_excesses_ < excess_limit;
+    return consecutive_excesses_ < contract.residual_excess_samples;
 }
 const char* name(Phase p) {
     switch (p) {
@@ -59,6 +61,9 @@ const char* name(Source s) {
 }
 Supervisor::Supervisor(Contract c, bool candidate_started) : contract_(c),
     phase_(candidate_started ? Phase::shadowing : Phase::idle) {
+    if (!std::isfinite(c.residual_allowance_m) || c.residual_allowance_m < 0 ||
+        !c.residual_excess_samples)
+        throw std::invalid_argument("Invalid position residual policy");
     if (!c.deadline_ns || !c.period_ns || !c.qualification_samples || !c.probation_samples ||
         !std::isfinite(c.max_position_m) || c.max_position_m <= 0 ||
         !std::isfinite(c.max_velocity_mps) || c.max_velocity_mps <= 0 ||
@@ -137,9 +142,9 @@ Decision Supervisor::step(const Sample& s, const Observation& b, const Observati
     d.baseline_check = needs_baseline() ? check_observation(s, b, last_baseline_, contract_, s.acquired_ns) : "not_running";
     d.candidate_check = candidate_pending ? "pending" :
         needs_candidate() ? check_observation(s, c, last_candidate_, contract_, s.acquired_ns) : "not_running";
-    if (d.baseline_check == "ok" && !baseline_residual_.accepts(s, b.estimate, sample_interval_ns))
+    if (d.baseline_check == "ok" && !baseline_residual_.accepts(s, b.estimate, sample_interval_ns, contract_))
         d.baseline_check = "measurement_residual_exceeded";
-    if (d.candidate_check == "ok" && !candidate_residual_.accepts(s, c.estimate, sample_interval_ns))
+    if (d.candidate_check == "ok" && !candidate_residual_.accepts(s, c.estimate, sample_interval_ns, contract_))
         d.candidate_check = "measurement_residual_exceeded";
     const bool baseline_ok = d.baseline_check == "ok";
     const bool candidate_ok = d.candidate_check == "ok";
@@ -206,7 +211,7 @@ bool Supervisor::finish_pending_candidate(const Sample& s, const Observation& c,
         return false;
     }
     d.candidate_check = check_observation(s, c, last_candidate_, contract_, s.acquired_ns);
-    if (d.candidate_check == "ok" && !candidate_residual_.accepts(s, c.estimate, last_sample_interval_ns_))
+    if (d.candidate_check == "ok" && !candidate_residual_.accepts(s, c.estimate, last_sample_interval_ns_, contract_))
         d.candidate_check = "measurement_residual_exceeded";
     if (d.candidate_check == "ok") {
         last_candidate_ = c.estimate;

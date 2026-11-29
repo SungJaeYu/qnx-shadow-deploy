@@ -149,7 +149,7 @@ struct CandidateStager::Impl {
                 if (reason != "ok") throw std::runtime_error("replay_" + reason);
                 const auto interval_ns = previous ?
                     std::max(contract.period_ns, sample.acquired_ns - previous->acquired_ns) : contract.period_ns;
-                if (!residual.accepts(sample, observation.estimate, interval_ns))
+                if (!residual.accepts(sample, observation.estimate, interval_ns, contract))
                     throw std::runtime_error("replay_measurement_residual_exceeded");
                 {
                     std::lock_guard<std::mutex> lock(mutex);

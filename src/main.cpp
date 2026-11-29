@@ -1,3 +1,4 @@
+#include "shadow/config.hpp"
 #include "shadow/continuity.hpp"
 #include "shadow/control.hpp"
 #include "shadow/io.hpp"
@@ -506,16 +507,18 @@ int main(int argc, char** argv) {
         }
 #endif
         std::string worker = "./build/shadow-worker", scenario = "rollback";
-        std::string manifest, trace_path, control_socket;
+        std::string manifest, trace_path, control_socket, config_path;
         bool control_stdin = false, scenario_set = false, phase_timing = false;
         bool no_telemetry = false, qnx_guest_profile = false;
         int output_fd = -1, live_range_fd = -1;
         unsigned stage_at = 20;
-        unsigned samples = 180, period_ms = 20, deadline_ms = 10, qualify = 20, probation = 40;
+        unsigned samples = 180;
+        std::optional<unsigned> period_override, deadline_override, qualify_override, probation_override;
         for (int i = 1; i < argc; ++i) {
             const std::string option = argv[i];
             if (option == "--help") {
                 std::cout << "Usage: shadow-demo [--worker PATH] [--scenario NAME] [--samples N]\n"
+                             "  [--config PATH] (load service settings before CLI overrides)\n"
                              "  [--period-ms N] [--deadline-ms N] [--qualify N] [--probation N]\n"
                              "  [--candidate-manifest PATH --stage-at N] [--control-stdin] [--control-socket PATH]\n"
                              "  [--output-fd FD [--no-telemetry]] (dedicated pipe writer)\n"
@@ -538,7 +541,11 @@ int main(int argc, char** argv) {
             if (i + 1 >= argc) throw std::invalid_argument("Missing option value");
             const std::string argument = argv[++i];
             if (option == "--worker") worker = argument;
-            else if (option == "--scenario") { scenario = argument; scenario_set = true; }
+            else if (option == "--config") {
+                if (!config_path.empty() || argument.empty())
+                    throw std::invalid_argument("--config requires one nonempty path");
+                config_path = argument;
+            } else if (option == "--scenario") { scenario = argument; scenario_set = true; }
             else if (option == "--candidate-manifest") manifest = argument;
             else if (option == "--control-socket") {
                 if (argument.empty()) throw std::invalid_argument("control socket path is empty");
@@ -559,10 +566,10 @@ int main(int argc, char** argv) {
                 if (live_range_fd <= STDERR_FILENO)
                     throw std::invalid_argument("--live-range-fd requires an integer descriptor above 2");
             } else if (option == "--samples") samples = number(argument);
-            else if (option == "--period-ms") period_ms = number(argument);
-            else if (option == "--deadline-ms") deadline_ms = number(argument);
-            else if (option == "--qualify") qualify = number(argument);
-            else if (option == "--probation") probation = number(argument);
+            else if (option == "--period-ms") period_override = number(argument);
+            else if (option == "--deadline-ms") deadline_override = number(argument);
+            else if (option == "--qualify") qualify_override = number(argument);
+            else if (option == "--probation") probation_override = number(argument);
             else throw std::invalid_argument("Unknown option: " + option);
         }
         if (qnx_guest_profile) validate_qnx_guest_profile();
@@ -572,9 +579,13 @@ int main(int argc, char** argv) {
             std::signal(SIGPIPE, SIG_IGN);
             AtomicPipe::prepare(STDERR_FILENO);
         }
+        Contract contract = config_path.empty() ? Contract{} : read_service_config(config_path);
+        const unsigned period_ms = period_override.value_or(contract.period_ns / 1000000);
+        const unsigned deadline_ms = deadline_override.value_or(contract.deadline_ns / 1000000);
+        const unsigned qualify = qualify_override.value_or(contract.qualification_samples);
+        const unsigned probation = probation_override.value_or(contract.probation_samples);
         if (!samples || !period_ms || !deadline_ms || deadline_ms >= period_ms || period_ms > 1000)
             throw std::invalid_argument("Require samples > 0 and 0 < deadline-ms < period-ms <= 1000");
-        Contract contract;
         contract.deadline_ns = static_cast<std::uint64_t>(deadline_ms) * 1000000;
         contract.period_ns = static_cast<std::uint64_t>(period_ms) * 1000000;
         contract.qualification_samples = qualify; contract.probation_samples = probation;
@@ -682,7 +693,11 @@ int main(int argc, char** argv) {
                   << ",\"candidate_pid\":" << (candidate ? candidate->pid() : -1) << ",\"period_ms\":" << period_ms
                   << ",\"deadline_ms\":" << deadline_ms << ",\"ipc_budget_ms\":" << deadline_ms * 0.75
                   << ",\"qualification_samples\":" << qualify
-                  << ",\"probation_samples\":" << probation << ",\"position_unit\":\"m\"";
+                  << ",\"probation_samples\":" << probation << ",\"position_unit\":\"m\""
+                  << ",\"residual_allowance_m\":" << std::setprecision(std::numeric_limits<double>::max_digits10)
+                  << contract.residual_allowance_m << std::setprecision(10)
+                  << ",\"residual_excess_samples\":" << contract.residual_excess_samples
+                  << ",\"residual_demo_lag\":" << (contract.residual_demo_lag ? "true" : "false");
         out << ",\"producer_run_id\":\"" << producer_run_id << "\"";
         out << ",\"requested_inputs\":" << samples
             << ",\"release_policy\":\"" << (range_input ? "acquisition-relative" : "guarded-fixed-grid") << '\"';
