@@ -40,6 +40,7 @@ int state_fsync(int fd) {
     if (!mode || !std::strcmp(mode, "unlink") || !armed_directory(fd))
         return original(fd);
     if (!std::strcmp(mode, "fail")) { errno = EIO; return -1; }
+    if (!std::strcmp(mode, "unsupported")) { errno = EINVAL; return -1; }
     const auto result = original(fd);
     return result == 0 && !announce_and_wait() ? -1 : result;
 }

@@ -131,9 +131,25 @@ confirmed by the broker.
 
 Use an absolute path for the state directory on a trusted, local,
 executable filesystem that supports file locks, hard links, atomic
-same-directory rename, and synchronized file and directory writes.
-The parent must exist and be owned or controlled by the service
+same-directory rename, and durable synchronization of data and directory
+metadata. The parent must exist and be owned or controlled by the service
 operator. The runtime socket uses its own private directory and lock.
+
+On QNX Power-Safe (`qnx6`), a successful regular-file `fsync()` takes a
+snapshot that includes volume metadata. The broker holds a writable lock
+file on the state volume and uses that file for metadata barriers. The state
+parent must be on the same volume at initialization. Other filesystems use
+directory `fsync()`. An unsupported or failed barrier remains an error.
+See [QNX Power-Safe snapshots](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.user_guide/topic/fsystems_QNX6_snapshots.html).
+
+Use `sync=mandatory` and `hold-eagain=0`, the QNX6 defaults. The broker
+queries the mount options at startup and rejects conflicting values.
+Verify the effective configuration with `df -g` and keep the state mount
+configuration stable while the broker runs. Keep filesystem snapshots
+enabled and verify that the storage device and driver honor cache flushes.
+A guest process restart verifies recovery sequencing. A power-loss claim
+requires separate evidence for the actual storage configuration.
+See [QNX6 mount options](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.utilities/topic/f/fs-qnx6.so.html).
 
 ```ini
 # /etc/shadowdeploy/field.conf
@@ -214,7 +230,7 @@ copy. After probation, the writer prepares a bounded descriptor in the
 background. The broker continues checking both workers and authorizes the
 rename only after a valid sample and successful publication. A failure
 before rename permits rollback to the incumbent when its output is valid.
-After rename authorization, failure of an output check or directory
+After rename authorization, failure of an output check or metadata
 synchronization can result in `indeterminate` and stop service. On
 `unknown` or `indeterminate` check the events from the reported run,
 recover the broker if needed, and query `current`. Retry the deployment
@@ -240,7 +256,7 @@ The broker removes rejected or retired objects after their workers stop
 and their references are gone. While the commit status is uncertain, it
 keeps both the old and staged objects. On restart, reconciliation takes
 place only after validating the current descriptor and its executable,
-starting that executable, and synchronizing the state directory. Cleanup
+starting that executable, and synchronizing state metadata. Cleanup
 errors are reported and further staging is refused if files accumulate.
 Keep available disk space for staging. A writable RAM filesystem can
 demonstrate process restart. Reboot or power-loss durability depends on the actual

@@ -22,9 +22,11 @@ private:
     std::string path(const std::string& name) const;
     std::string prepare_pointer(const StoredArtifact& artifact) const;
     bool rename_pointer(const std::string& temporary) const;
+    void sync_metadata() const;
     std::string directory_;
     int lock_fd_ = -1;
     int directory_fd_ = -1;
+    int metadata_sync_fd_ = -1;
 };
 
 enum class CommitStatus { writing, prepared, committed, before_rename_failed, after_rename_failed };

@@ -11,6 +11,11 @@
 #include <sstream>
 #include <stdexcept>
 #include <sys/stat.h>
+#ifdef __QNXNTO__
+#include <devctl.h>
+#include <sys/dcmd_blk.h>
+#include <sys/statvfs.h>
+#endif
 #include <unistd.h>
 
 namespace shadow {
@@ -65,6 +70,29 @@ void sync_file(int fd) {
     do { result = fsync(fd); } while (result != 0 && errno == EINTR);
     if (result != 0) fail("state_fsync_failed");
 }
+
+#ifdef __QNXNTO__
+void require_qnx6_snapshot_options(int fd) {
+    char options[256]{};
+    if (devctl(fd, DCMD_FSYS_OPTIONS, options, sizeof(options), nullptr) != 0 ||
+        options[sizeof(options) - 1] != '\0')
+        fail("state_qnx6_mount_options_unavailable");
+    // QNX reports the mount arguments. Missing keys use the QNX6 defaults.
+    constexpr std::string_view delimiters = ", \t\r\n";
+    std::string_view remaining(options);
+    while (!remaining.empty()) {
+        const auto start = remaining.find_first_not_of(delimiters);
+        if (start == std::string_view::npos) break;
+        remaining.remove_prefix(start);
+        const auto end = remaining.find_first_of(delimiters);
+        const auto option = remaining.substr(0, end);
+        if ((option.compare(0, 5, "sync=") == 0 && option != "sync=mandatory") ||
+            (option.compare(0, 12, "hold-eagain=") == 0 && option != "hold-eagain=0"))
+            fail("state_qnx6_unsafe_mount_options");
+        remaining.remove_prefix(option.size());
+    }
+}
+#endif
 
 // These checksums detect damaged bytes in a trusted directory. They confer no authenticity.
 class Checksum {
@@ -127,25 +155,54 @@ unsigned parse_unsigned(const std::string& text) {
 } // namespace
 
 DeploymentState::DeploymentState(std::string directory, bool initialize) : directory_(std::move(directory)) {
+    File ancestor{-1};
     if (initialize) {
         if (mkdir(directory_.c_str(), 0700) != 0) fail("state_initialization_requires_new_directory");
         const auto slash = directory_.find_last_of('/');
         const auto parent = slash ? directory_.substr(0, slash) : "/";
-        File ancestor{open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC)};
+        ancestor.fd = open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (ancestor.fd < 0) fail("state_parent_open_failed");
-        sync_file(ancestor.fd);
     }
     File root{open(directory_.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)};
-    struct stat info{};
-    if (root.fd < 0 || fstat(root.fd, &info) || info.st_uid != geteuid() || (info.st_mode & 0777) != 0700)
+    struct stat directory_info{};
+    if (root.fd < 0 || fstat(root.fd, &directory_info) || directory_info.st_uid != geteuid() ||
+        (directory_info.st_mode & 0777) != 0700)
         fail("state_directory_requires_private_directory");
-    File lock{open(path("lock").c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600)};
-    if (lock.fd < 0 || fstat(lock.fd, &info) || !S_ISREG(info.st_mode)) fail("state_lock_open_failed");
+    File lock{openat(root.fd, "lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600)};
+    struct stat lock_info{};
+    if (lock.fd < 0 || fstat(lock.fd, &lock_info) || !S_ISREG(lock_info.st_mode))
+        fail("state_lock_open_failed");
     struct flock lease{};
     lease.l_type = F_WRLCK;
     lease.l_whence = SEEK_SET;
     if (fcntl(lock.fd, F_SETLK, &lease) == -1)
         fail(errno == EACCES || errno == EAGAIN ? "state_lock_busy" : "state_lock_failed");
+
+    metadata_sync_fd_ = root.fd;
+    int parent_sync_fd = ancestor.fd;
+#ifdef __QNXNTO__
+    struct statvfs filesystem{};
+    if (fstatvfs(root.fd, &filesystem) != 0) fail("state_filesystem_identification_failed");
+    if (std::string_view(filesystem.f_basetype) == "qnx6") {
+        const auto same_volume = [&](int fd, const struct stat& info) {
+            struct statvfs other{};
+            return info.st_dev == directory_info.st_dev && fstatvfs(fd, &other) == 0 &&
+                other.f_fsid == filesystem.f_fsid && std::string_view(other.f_basetype) == "qnx6";
+        };
+        if (!same_volume(lock.fd, lock_info)) fail("state_lock_filesystem_mismatch");
+        require_qnx6_snapshot_options(root.fd);
+        if (initialize) {
+            struct stat parent_info{};
+            if (fstat(ancestor.fd, &parent_info) || !same_volume(ancestor.fd, parent_info))
+                fail("state_parent_filesystem_mismatch");
+            parent_sync_fd = lock.fd;
+        }
+        // Power-Safe fsync on a regular file snapshots volume metadata too.
+        // Keep the same writable file and lease for every metadata barrier.
+        metadata_sync_fd_ = lock.fd;
+    }
+#endif
+    if (initialize) sync_file(parent_sync_fd);
     directory_fd_ = root.release();
     lock_fd_ = lock.release();
 }
@@ -157,6 +214,10 @@ DeploymentState::~DeploymentState() {
 
 std::string DeploymentState::path(const std::string& name) const {
     return directory_ + "/" + name;
+}
+
+void DeploymentState::sync_metadata() const {
+    sync_file(metadata_sync_fd_);
 }
 
 StoredArtifact DeploymentState::pin(StoredArtifact artifact) const {
@@ -194,7 +255,7 @@ StoredArtifact DeploymentState::pin(StoredArtifact artifact) const {
     }
     if (unlink(temporary.path.c_str()) != 0) fail("state_object_cleanup_failed");
     temporary.path.clear();
-    sync_file(directory_fd_);
+    sync_metadata();
     published.path.clear();
     return artifact;
 }
@@ -229,7 +290,7 @@ void DeploymentState::seed(const StoredArtifact& artifact) const {
     Temporary temporary{prepare_pointer(artifact)};
     if (!rename_pointer(temporary.path)) fail("state_pointer_rename_failed");
     temporary.path.clear();
-    sync_file(directory_fd_);
+    sync_metadata();
 }
 
 StoredArtifact DeploymentState::read_current() const {
@@ -292,7 +353,7 @@ void DeploymentState::discard_object(const std::string& object) const noexcept {
 void DeploymentState::reconcile_objects(const ArtifactIdentity& incumbent) const {
     // A valid current descriptor and successful directory sync resolve any
     // previous interrupted rename. Preserve everything when recovery fails.
-    sync_file(directory_fd_);
+    sync_metadata();
     Directory directory{opendir(directory_.c_str())};
     if (!directory.handle) fail("state_directory_scan_failed");
     for (;;) {
@@ -323,7 +384,7 @@ CommitWriter::CommitWriter(const DeploymentState& state, StoredArtifact artifact
                 renamed = state.rename_pointer(prepared.path);
                 if (renamed) {
                     prepared.path.clear();
-                    sync_file(state.directory_fd_);
+                    state.sync_metadata();
                     status_ = CommitStatus::committed;
                 } else {
                     reason_ = "state_pointer_rename_failed";

@@ -119,6 +119,18 @@ class RollingService(unittest.TestCase):
         ordinary = self.result(self.manifest("legacy", protocol=1), 2)
         self.assertNotIn("incumbent", ordinary)
 
+    def test_unsupported_parent_barrier_refuses_initialization(self):
+        env = self.inject_fsync("unsupported")
+        env["SHADOW_TEST_STATE_DIR"] = str(self.root)
+        self.arm.touch()
+        rejected = subprocess.run(self.command("--initialize-state"), env=env,
+                                  capture_output=True, text=True, timeout=3)
+        self.assertEqual(rejected.returncode, 2)
+        self.assertIn("state_fsync_failed", rejected.stderr)
+        self.assertEqual(rejected.stdout, "")
+        self.assertFalse((self.store / "current").exists())
+        self.assertFalse(self.endpoint.exists())
+
     def test_after_rename_fsync_failure_stops_and_reconciles_actual_pointer(self):
         env = self.inject_fsync("fail")
         process = self.start("--initialize-state", env=env)
