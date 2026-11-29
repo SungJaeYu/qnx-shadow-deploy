@@ -44,6 +44,8 @@ def run(build, profile, directory, manifest=None, durable=None, initialize=False
     input_read, input_write = os.pipe()
     output_read, output_write = os.pipe()
     count = failure_sample or (24 if manifest else 7)
+    # The functional test profile uses a longer period than the public example.
+    producer_timeout = max(5, (count - 1) * period_ms / 1000 + 3) if timing else 5
     with subprocess.Popen(
         [str(build / broker), "--worker", str(build / worker), "--config", str(config_path),
          "--control-socket", str(endpoint), "--application-fd", str(input_read),
@@ -83,7 +85,13 @@ def run(build, profile, directory, manifest=None, durable=None, initialize=False
                     )
                     assert control.returncode == expected_status, (control.returncode, control.stdout, control.stderr)
                     result = json.loads(control.stdout)
-                assert producer.wait(timeout=5) == 0
+                try:
+                    producer_status = producer.wait(timeout=producer_timeout)
+                except subprocess.TimeoutExpired:
+                    producer.kill()
+                    producer.wait(timeout=2)
+                    raise
+                assert producer_status == 0
             status = service.wait(timeout=5)
             assert status == (3 if failure_sample else 0), (status, service.stderr.read())
         finally:
