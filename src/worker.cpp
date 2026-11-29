@@ -44,14 +44,22 @@ int main(int argc, char** argv) {
         Sample sample{};
 #ifdef __QNXNTO__
         struct _msg_info info{};
-        const rcvid_t receive_id = MsgReceive(hello.channel, &sample, sizeof(sample), &info);
-        if (receive_id == -1) { if (errno == EINTR) continue; return 1; }
-        if (receive_id == 0) continue;
+        const rcvid_t rcvid = MsgReceive(hello.channel, &sample, sizeof(sample), &info);
+        if (rcvid == -1) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return 1;
+        }
+        if (rcvid == 0) {
+            continue;
+        }
         if (info.msglen != static_cast<decltype(info.msglen)>(sizeof(sample)) ||
             info.srcmsglen != static_cast<decltype(info.srcmsglen)>(sizeof(sample)) ||
             info.dstmsglen != static_cast<decltype(info.dstmsglen)>(sizeof(NativeEstimateReply)) ||
             !valid_header(sample.header, Kind::sample)) {
-            MsgError(receive_id, EINVAL); continue;
+            MsgError(rcvid, EINVAL);
+            continue;
         }
 #else
         if (!read_exact(STDIN_FILENO, &sample, sizeof(sample))) return 0;
@@ -82,7 +90,9 @@ int main(int argc, char** argv) {
         const EstimateReply reply{estimate, estimate_reply_footer};
 #ifdef __QNXNTO__
         // A timed-out caller can make MsgReply fail; the supervisor retires that child.
-        if (MsgReply(receive_id, estimate_reply_status, &reply, sizeof(reply)) == -1) return 1;
+        if (MsgReply(rcvid, estimate_reply_status, &reply, sizeof(reply)) == -1) {
+            return 1;
+        }
 #else
         if (!write_exact(STDOUT_FILENO, &reply, sizeof(reply))) return 0;
 #endif
