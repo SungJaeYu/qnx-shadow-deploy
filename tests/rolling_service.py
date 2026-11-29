@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -118,6 +120,46 @@ class RollingService(unittest.TestCase):
         self.assertIn("cannot bind control socket", contender.stderr)
         ordinary = self.result(self.manifest("legacy", protocol=1), 2)
         self.assertNotIn("incumbent", ordinary)
+
+    def test_restart_preserves_socket_with_different_recorded_identity(self):
+        self.config.write_text("deployment=continuous\n")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as foreign:
+            foreign.bind(str(self.endpoint))
+        original = self.endpoint.lstat()
+        lease = Path(str(self.endpoint) + ".lock")
+        lease.write_bytes(struct.pack("=QQ", original.st_dev, original.st_ino ^ 1))
+
+        refused = subprocess.run(self.command(), capture_output=True, text=True, timeout=2)
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("cannot bind control socket", refused.stderr)
+        self.assertEqual(self.endpoint.lstat().st_ino, original.st_ino)
+
+    def test_restart_preserves_listener_with_matching_recorded_identity(self):
+        self.config.write_text("deployment=continuous\n")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as foreign:
+            foreign.bind(str(self.endpoint))
+            foreign.listen()
+            original = self.endpoint.lstat()
+            lease = Path(str(self.endpoint) + ".lock")
+            lease.write_bytes(struct.pack("=QQ", original.st_dev, original.st_ino))
+
+            refused = subprocess.run(self.command(), capture_output=True, text=True, timeout=2)
+            self.assertEqual(refused.returncode, 2)
+            self.assertIn("cannot bind control socket", refused.stderr)
+            self.assertEqual(self.endpoint.lstat().st_ino, original.st_ino)
+
+    def test_restart_preserves_non_socket_even_with_matching_recorded_identity(self):
+        self.config.write_text("deployment=continuous\n")
+        self.endpoint.write_text("preserve this file\n")
+        original = self.endpoint.lstat()
+        lease = Path(str(self.endpoint) + ".lock")
+        lease.write_bytes(struct.pack("=QQ", original.st_dev, original.st_ino))
+
+        refused = subprocess.run(self.command(), capture_output=True, text=True, timeout=2)
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("cannot bind control socket", refused.stderr)
+        self.assertEqual(self.endpoint.lstat().st_ino, original.st_ino)
+        self.assertEqual(self.endpoint.read_text(), "preserve this file\n")
 
     def test_unsupported_parent_barrier_refuses_initialization(self):
         env = self.inject_fsync("unsupported")
