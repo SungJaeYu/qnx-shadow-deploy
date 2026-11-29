@@ -27,10 +27,12 @@ def read_rows(stream, rows, progress=None, receipt=False):
 
 
 def run(build, profile, directory, manifest=None, durable=None, initialize=False, expected_status=0,
-        recording=None, failure_sample=0, worker_args=()):
+        recording=None, failure_sample=0, worker_args=(), timing=None):
     config = (EXAMPLES / profile / "profile.conf").read_text()
     if durable:
         config = config.replace("deployment=continuous", f"deployment=durable\nstate_directory={durable}")
+    period_ms = timing[0] if timing else 80
+    timing_args = ["--period-ms", str(timing[0]), "--deadline-ms", str(timing[1])] if timing else []
     if worker_args:
         config += f"worker_argc={len(worker_args)}\n"
         config += "".join(f"worker_arg_{i}={arg}\n" for i, arg in enumerate(worker_args))
@@ -45,7 +47,7 @@ def run(build, profile, directory, manifest=None, durable=None, initialize=False
     with subprocess.Popen(
         [str(build / broker), "--worker", str(build / worker), "--config", str(config_path),
          "--control-socket", str(endpoint), "--application-fd", str(input_read),
-         "--output-fd", str(output_write), "--samples", str(count),
+         "--output-fd", str(output_write), "--samples", str(count), *timing_args,
          *(["--initialize-state"] if initialize else [])],
         pass_fds=(input_read, output_write), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     ) as service:
@@ -62,7 +64,7 @@ def run(build, profile, directory, manifest=None, durable=None, initialize=False
         try:
             assert progress.get(timeout=4) == "meta"
             with subprocess.Popen(
-                [str(build / "shadow-example-producer"), profile, str(input_write), str(count), "80"],
+                [str(build / "shadow-example-producer"), profile, str(input_write), str(count), str(period_ms)],
                 pass_fds=(input_write,),
             ) as producer:
                 os.close(input_write)
@@ -107,8 +109,12 @@ def run(build, profile, directory, manifest=None, durable=None, initialize=False
     assert telemetry[-1]["delivered_outputs"] == expected_outputs
     assert telemetry[-1]["input_error"] is None
     assert telemetry[-1]["decision_deadline_misses"] == 0
+    if timing:
+        assert (telemetry[0]["period_ms"], telemetry[0]["deadline_ms"]) == timing
+        assert telemetry[0]["ipc_budget_ms"] == 0.75 * timing[1]
     assert [row["sequence"] for row in authority] == list(range(1, expected_outputs + 1))
     run_id = telemetry[0]["producer_run_id"]
+    input_times = {row["sequence"]: row["acquired_ns"] for row in telemetry if row["type"] == "sample"}
     for row in authority:
         assert row["type"] == "authoritative_output" and row["schema"] == 2
         assert row["producer_run_id"] == run_id
@@ -117,7 +123,8 @@ def run(build, profile, directory, manifest=None, durable=None, initialize=False
         assert row["output_generation"] == (0 if row["output_artifact"] == "baseline" else 1)
         if profile == "temperature":
             assert row["unit"] == telemetry[0]["unit"] == "degC"
-            assert 21.99 <= row["value"] <= 22.5 and abs(row["rate_per_s"]) <= 2
+            elapsed_s = (input_times[row["sequence"]] - input_times[1]) / 1e9
+            assert 21.99 <= row["value"] <= 22.01 + 0.2 * elapsed_s and abs(row["rate_per_s"]) <= 2
         else:
             # Enumerated truth from both contacts. All other combinations are OPEN.
             sequence = row["sequence"]
@@ -140,46 +147,39 @@ def manifest_copy(build, profile, directory, **changes):
     return manifest
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", choices=["temperature", "interlock"])
-    parser.add_argument("--build-dir", type=Path, default=Path("build"))
-    parser.add_argument("--recording", type=Path, help="save broker telemetry as JSON Lines")
-    parser.add_argument("--check", action="store_true", help="also exercise incompatible contracts and restart")
-    args = parser.parse_args()
-    profile = args.profile
-    build = args.build_dir.resolve()
+def exercise(build, profile, *, check=False, recording=None, timing=None):
     with tempfile.TemporaryDirectory(prefix="shadow-app-", dir="/tmp") as temp:
         directory = Path(temp)
         durable = directory / "state" if profile == "temperature" else None
-        authority, result = run(build, profile, directory, build / f"{profile}.manifest", durable, bool(durable), recording=args.recording)
+        authority, result = run(build, profile, directory, build / f"{profile}.manifest",
+                                durable, bool(durable), recording=recording, timing=timing)
         assert result["outcome"] == "committed"
         assert authority[0]["output_artifact"] == "baseline"
         assert authority[-1]["output_artifact"] == f"{profile}-candidate"
         if profile == "temperature":
-            if args.check:
-                restarted, _ = run(build, profile, directory, durable=durable)
+            if check:
+                restarted, _ = run(build, profile, directory, durable=durable, timing=timing)
                 assert {row["output_artifact"] for row in restarted} == {"temperature-candidate"}
         else:
             bad = manifest_copy(build, profile, directory, argc="1", arg_0="13")
-            authority, result = run(build, profile, directory, bad, expected_status=3)
+            authority, result = run(build, profile, directory, bad, expected_status=3, timing=timing)
             assert result["outcome"] == "rolled_back" and result["reason"] == "application_output_rejected"
             assert any(row["output_artifact"] == "interlock-candidate" for row in authority)
             assert authority[-1]["output_artifact"] == "baseline"
-            if args.check:
+            if check:
                 state = directory / "args-state"
                 # Both the empty argument and the argument containing whitespace
                 # and an equals sign must survive initial deploy and state recovery.
                 recipe = manifest_copy(build, profile, directory, argc="3", arg_0="27",
                                        arg_1="  recipe=qa  ", arg_2="")
-                _, committed = run(build, profile, directory, recipe, state, True)
+                _, committed = run(build, profile, directory, recipe, state, True, timing=timing)
                 assert committed["outcome"] == "committed"
                 restarted, _ = run(build, profile, directory, durable=state, failure_sample=27,
-                                   worker_args=("99",))
+                                   worker_args=("99",), timing=timing)
                 assert {row["output_artifact"] for row in restarted} == {"interlock-candidate"}
-                initial, _ = run(build, profile, directory, failure_sample=4, worker_args=("4",))
+                initial, _ = run(build, profile, directory, failure_sample=4, worker_args=("4",), timing=timing)
                 assert {row["output_artifact"] for row in initial} == {"baseline"}
-        if args.check:
+        if check:
             for changes, reason in [
                 ({"contract": "other-application-v1"}, "manifest_contract_mismatch"),
                 ({"output_size": "64"}, "manifest_application_schema_mismatch"),
@@ -188,9 +188,19 @@ def main():
                 ({"executable": str(build / "shadow-worker")}, "Worker handshake failed"),
             ]:
                 bad = manifest_copy(build, profile, directory, **changes)
-                authority, result = run(build, profile, directory, bad, expected_status=2)
+                authority, result = run(build, profile, directory, bad, expected_status=2, timing=timing)
                 assert result["outcome"] == "rejected" and result["reason"] == reason
                 assert {row["output_artifact"] for row in authority} == {"baseline"}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("profile", choices=["temperature", "interlock"])
+    parser.add_argument("--build-dir", type=Path, default=Path("build"))
+    parser.add_argument("--recording", type=Path, help="save broker telemetry as JSON Lines")
+    parser.add_argument("--check", action="store_true", help="also exercise incompatible contracts and restart")
+    args = parser.parse_args()
+    exercise(args.build_dir.resolve(), args.profile, check=args.check, recording=args.recording)
 
 
 if __name__ == "__main__":
