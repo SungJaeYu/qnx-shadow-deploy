@@ -171,6 +171,10 @@ def analyze(run, profile, period, deadline, requested):
             line.startswith("shadow-demo: live_range_sequence expected_sequence=21")
             for line in (run / "broker.stderr").read_text().splitlines())),
         "output_delivery_error": summary.get("output_delivery_error"),
+        "interrupted": summary.get("interrupted"),
+        "failed_sample_sequences": [seq for seq, row in sample_rows.items() if row.get("phase") == "failed"],
+        "rejected_write_sequences": [seq for seq, row in phase_by_sequence.items()
+                                     if row.get("authority_write_outcome") == "rejected"],
         "incumbent": summary.get("incumbent"),
         "planned": requested,
         "producer_acquired": len(journal),
@@ -253,11 +257,27 @@ def main():
     capture_status = directory / "harness-status"
     if not capture_status.exists() or capture_status.read_text().strip() != "captured":
         issues.append("capture did not finish")
-    expected_fault_cases = {"malformed", "reader-loss", "saturation", "crash-restart"}
+    expected_inconclusive = {"saturation", "crash-restart"}
     for run in (live, restart):
-        if run and (run is restart or scenario not in expected_fault_cases):
-            if run["receipt_check"]["status"] == "fail":
-                issues.append("receipt verifier rejected successful delivery")
+        if not run or run["receipt_check"]["status"] != "fail":
+            continue
+        deliberate_shutdown = (run is live and not run["interrupted"] and
+                               run["receipt_check"]["receiver"] == "pass" and run["write_accepted"] == 20 and
+                               not any(run[key] for key in ("received_late", "decision_overruns", "write_return_overruns")))
+        if deliberate_shutdown and scenario == "malformed":
+            deliberate_shutdown = (run["input_error_observed"] and run["input_error"] == "live_range_sequence"
+                                   and run["broker_accepted"] == run["selected"] == 20
+                                   and not run["output_delivery_error"] and not run["failed_sample_sequences"]
+                                   and not run["rejected_write_sequences"])
+        elif deliberate_shutdown and scenario == "reader-loss":
+            deliberate_shutdown = (run["output_delivery_error"] == "output_reader_disconnected"
+                                   and run["broker_accepted"] == run["selected"] == 21
+                                   and not run["input_error"] and set(run["failed_sample_sequences"]) <= {21}
+                                   and run["rejected_write_sequences"] == [21])
+        else:
+            deliberate_shutdown = False
+        if not deliberate_shutdown:
+            issues.append("receipt verifier rejected delivery")
     if scenario == "malformed" and live["invalid_inputs_written"] != [[21, 22]]:
         issues.append("producer did not prove a malformed input was written in slot 21")
     if scenario != "malformed" and live["invalid_inputs_written"]:
@@ -335,7 +355,7 @@ def main():
         for run in (live, restart)
     )
     receiver_inconclusive = any(
-        run and (run is restart or scenario not in expected_fault_cases) and
+        run and (run is restart or scenario not in expected_inconclusive) and
         run["receipt_check"]["status"] == "inconclusive" for run in (live, restart)
     )
     timing_overrun = any(run and (run["received_late"] or run["decision_overruns"] or run["write_return_overruns"])

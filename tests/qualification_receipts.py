@@ -16,15 +16,16 @@ def jsonl(path, rows):
     path.write_text("".join(json.dumps(row, separators=(",", ":")) + "\n" for row in rows))
 
 
-def fixture(directory, case, omit_phases=(), tamper_receipt=False, late=False):
+def fixture(directory, case, omit_phases=(), tamper_receipt=False, late=False, interrupted=False):
     live = directory / "live"
     live.mkdir(parents=True)
     reader_loss = case == "reader-loss"
+    saturated = case == "saturation"
     planned, acquired, received = (65, 21, 20) if reader_loss else (2, 2, 2)
     (directory / "source.sha").write_text("a" * 40 + "\n")
     (directory / "uname.txt").write_text("test host\n")
     (directory / "plan").write_text(f"case={case}\nprofile=range\nperiod_ms=50\ndeadline_ms=30\n"
-                                  f"samples={planned}\nstage_after={0 if reader_loss else 1}\nload_processes=0\n")
+                                  f"samples={planned}\nstage_after={0 if reader_loss or saturated else 1}\nload_processes=0\n")
     (directory / "harness-status").write_text("captured\n")
     for job, code in {"broker": 4 if reader_loss else 0, "producer": 1 if reader_loss else 0,
                       "receiver": 0, "telemetry": 0, "control": 0}.items():
@@ -63,7 +64,7 @@ def fixture(directory, case, omit_phases=(), tamper_receipt=False, late=False):
     rows.append({"type": "summary", "acquired_inputs": acquired, "selected_outputs": acquired,
                  "delivered_outputs": received, "last_delivered_sequence": received,
                  "last_selected_sequence": acquired, "output_delivery_error": error,
-                 "telemetry_records_dropped": 0, "timing_origin_ns": ORIGIN})
+                 "telemetry_records_dropped": int(saturated), "interrupted": interrupted, "timing_origin_ns": ORIGIN})
     jsonl(live / "telemetry.jsonl", rows)
     jsonl(live / "broker.stderr", phases)
     (live / "authority.receipts").write_text("".join(receipts))
@@ -85,6 +86,10 @@ with tempfile.TemporaryDirectory() as temp:
     run(root, "complete", 0, "no_overrun_observed")
     run(root, "tampered", 1, "no_overrun_observed", tamper_receipt=True)
     run(root, "late", 1, "observed_overrun", late=True)
+    for case in ("range", "saturation", "reader-loss"):
+        report = run(root, f"{case}-interrupted", 1, "no_overrun_observed", case=case, interrupted=True)
+        assert report["live"]["receipt_check"]["status"] == "fail"
+    run(root, "saturated", 0, "no_overrun_observed", case="saturation")
     for name, excluded in (("no-phase", (1, 2)), ("partial-phase", (1,))):
         report = run(root, name, 77, "incomplete", omit_phases=excluded)
         assert report["live"]["acquired_to_decision"]["matched"] == 2
