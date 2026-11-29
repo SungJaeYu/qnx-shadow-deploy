@@ -4,6 +4,7 @@ import argparse
 import gzip
 import json
 import math
+import re
 from pathlib import Path
 
 from verify_qnx_logs import check, guarded_release_proof_enabled, validate_guarded_release
@@ -29,9 +30,73 @@ def finite(value):
     return type(value) is int or (type(value) is float and math.isfinite(value))
 
 
+def application_metadata(meta):
+    if meta.get("schema") != 3:
+        return None
+    application = meta.get("application")
+    contract = meta.get("contract_id")
+    check(isinstance(contract, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,48}", contract),
+          "invalid application contract ID")
+    if application == "scalar-v1":
+        unit = meta.get("unit")
+        check(isinstance(unit, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", unit),
+              "invalid scalar authority unit")
+    elif application == "native-v1":
+        size = meta.get("output_size")
+        check(integer(size, 1) and size <= 64, "invalid native authority payload size")
+    else:
+        check(False, "invalid application authority metadata")
+    return application
+
+
+def validate_authority(record, meta, application):
+    sequence = record["sequence"]
+    schema = 2 if application else 1
+    check(record.get("type") == "authoritative_output" and type(record.get("schema")) is int
+          and record["schema"] == schema, f"receipt {sequence}: invalid record schema")
+    check(record.get("source") in ("baseline", "candidate"), f"receipt {sequence}: invalid authority source")
+    if application:
+        check(record.get("contract_id") == meta["contract_id"] and "position_m" not in record,
+              f"receipt {sequence}: wrong authority contract")
+        artifact = record.get("output_artifact")
+        check(isinstance(artifact, str) and bool(artifact) and integer(record.get("output_generation"), 0),
+              f"receipt {sequence}: invalid application artifact identity")
+        if application == "scalar-v1":
+            check(record.get("unit") == meta["unit"] and "payload_hex" not in record
+                  and finite(record.get("value")) and finite(record.get("rate_per_s")),
+                  f"receipt {sequence}: invalid scalar authority record")
+        else:
+            payload = record.get("payload_hex")
+            check(isinstance(payload, str) and len(payload) == 2 * meta["output_size"]
+                  and re.fullmatch(r"[0-9a-f]+", payload) and "unit" not in record
+                  and "value" not in record and "rate_per_s" not in record,
+                  f"receipt {sequence}: invalid native authority payload")
+    else:
+        check(finite(record.get("position_m")), f"receipt {sequence}: invalid range authority record")
+        if meta.get("deployment") in ("continuous", "durable"):
+            artifact = record.get("output_artifact")
+            check(isinstance(artifact, dict) and integer(artifact.get("generation"), 0)
+                  and isinstance(artifact.get("label"), str) and bool(artifact["label"])
+                  and isinstance(artifact.get("object"), str) and bool(artifact["object"]),
+                  f"receipt {sequence}: invalid output artifact identity")
+
+
+def matches_authority(record, sample, application):
+    output, artifact = sample.get("output"), sample.get("output_artifact")
+    if not application:
+        return finite(output) and record["position_m"] == output and record.get("output_artifact") == artifact
+    if (not isinstance(artifact, dict) or artifact.get("label") != record["output_artifact"]
+            or artifact.get("generation") != record["output_generation"] or not isinstance(output, dict)):
+        return False
+    if application == "native-v1":
+        return output.get("payload_hex") == record["payload_hex"]
+    return all(finite(output.get(key)) and output[key] == record[key] for key in ("value", "rate_per_s"))
+
+
 def assess_receipts(rows, receipts, phase_rows=()):
     check(rows and rows[0].get("type") == "meta", "missing broker metadata")
     meta = rows[0]
+    application = application_metadata(meta)
     summaries = [row for row in rows[1:] if row.get("type") == "summary"]
     check(len(summaries) <= 1 and (not summaries or summaries[0] is rows[-1])
           and not any(row.get("type") == "meta" for row in rows[1:]), "invalid broker trace envelope")
@@ -78,7 +143,7 @@ def assess_receipts(rows, receipts, phase_rows=()):
     if summary is not None and "timing_origin_ns" in summary:
         check(integer(summary_origin, 0), "invalid broker timing origin")
         absolute_origins.add(summary_origin)
-    live_range_anchored = False
+    input_clock = None
     previous_offset = -1
     phase_only_misses = len(phase_misses - samples.keys())
     visible_misses = phase_only_misses
@@ -93,11 +158,11 @@ def assess_receipts(rows, receipts, phase_rows=()):
               f"sample {sequence}: invalid output_delivered")
         visible_misses += missed
         previous_offset = acquired_offset
-        if meta.get("input_source") == "live-range-mm" and "acquired_ns" in sample:
+        if meta.get("input_source") in ("live-range-mm", "application-pipe") and "acquired_ns" in sample:
             acquisition = sample["acquired_ns"]
             check(integer(acquisition, acquired_offset), f"sample {sequence}: invalid live acquisition timestamp")
             absolute_origins.add(acquisition - acquired_offset)
-            live_range_anchored = True
+            input_clock = "application_input" if application else "live_range"
         if sequence in phases:
             phase = phases[sequence]
             origin = phase["acquired_ns"] - acquired_offset
@@ -134,18 +199,10 @@ def assess_receipts(rows, receipts, phase_rows=()):
     inferred_origins = set()
     for received_ns, record in received:
         sequence = record["sequence"]
-        check(record.get("type") == "authoritative_output" and type(record.get("schema")) is int
-              and record["schema"] == 1, f"receipt {sequence}: invalid record schema")
+        validate_authority(record, meta, application)
         check(record.get("producer_run_id") == run_id, f"receipt {sequence}: wrong producer run ID")
         advertised = record.get("deadline_ns")
-        check(record.get("source") in ("baseline", "candidate") and finite(record.get("position_m"))
-              and integer(advertised, deadline_ns), f"receipt {sequence}: invalid authority record")
-        if meta.get("deployment") in ("continuous", "durable"):
-            artifact = record.get("output_artifact")
-            check(isinstance(artifact, dict) and integer(artifact.get("generation"), 0) and
-                  isinstance(artifact.get("label"), str) and bool(artifact["label"]) and
-                  isinstance(artifact.get("object"), str) and bool(artifact["object"]),
-                  f"receipt {sequence}: invalid output artifact identity")
+        check(integer(advertised, deadline_ns), f"receipt {sequence}: invalid deadline")
         check(integer(received_ns, previous_time), f"receipt {sequence}: invalid or out-of-order receive timestamp")
         check(received_ns >= advertised - deadline_ns, f"receipt {sequence}: receive timestamp precedes acquisition")
         previous_time = received_ns
@@ -153,9 +210,7 @@ def assess_receipts(rows, receipts, phase_rows=()):
         if sequence in samples:
             sample = samples[sequence]
             check(sample.get("output_delivered", True) is True and sample.get("publication_miss") is False
-                  and record["source"] == sample.get("source") and finite(sample.get("output"))
-                  and record["position_m"] == sample["output"]
-                  and record.get("output_artifact") == sample.get("output_artifact"),
+                  and record["source"] == sample.get("source") and matches_authority(record, sample, application),
                   f"receipt {sequence}: authority identity mismatch")
             inferred_origins.add(advertised - deadline_ns - sample["acquired_offset_ns"])
             identity_matches += 1
@@ -164,7 +219,7 @@ def assess_receipts(rows, receipts, phase_rows=()):
           "receipt deadlines imply inconsistent acquisition clock origins")
     origin = next(iter(absolute_origins or inferred_origins), None)
     clock = ("broker_summary" if summary_origin is not None else
-             "live_range" if live_range_anchored else "phase_timing" if phases else
+             input_clock if input_clock is not None else "phase_timing" if phases else
              "inferred_from_receipt_deadlines" if inferred_origins else "unavailable")
     absolute_matches = absolute_late = 0
     for received_ns, record in received:

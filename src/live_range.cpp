@@ -18,14 +18,14 @@ bool parse_integer(std::string_view text, Integer& value) {
 }
 } // namespace
 
-LiveRangeInput::LiveRangeInput(int fd) : fd_(fd) {
+LiveRangeInput::LiveRangeInput(int fd, const char* option) : fd_(fd) {
     struct stat info{};
     const auto flags = ::fcntl(fd_, F_GETFL);
     const auto descriptor_flags = ::fcntl(fd_, F_GETFD);
     if (fd_ <= STDERR_FILENO || ::fstat(fd_, &info) == -1 || !S_ISFIFO(info.st_mode) ||
         flags == -1 || (flags & O_ACCMODE) != O_RDONLY || descriptor_flags == -1 ||
         ::fcntl(fd_, F_SETFD, descriptor_flags | FD_CLOEXEC) == -1)
-        throw std::invalid_argument("--live-range-fd requires a dedicated read-only pipe or FIFO above 2");
+        throw std::invalid_argument(std::string(option) + " requires a dedicated read-only pipe or FIFO above 2");
     nonblocking(fd_);
 }
 

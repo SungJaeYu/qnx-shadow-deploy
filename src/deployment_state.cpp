@@ -259,11 +259,20 @@ StoredArtifact DeploymentState::pin(StoredArtifact artifact) const {
 
 std::string DeploymentState::prepare_pointer(const StoredArtifact& artifact) const {
     std::ostringstream descriptor;
-    descriptor << "shadow-state-2\n" << native_os() << '\n' << native_architecture() << '\n'
-               << protocol_version << '\n' << artifact.identity.generation << '\n'
+    const bool application = !artifact.contract_stamp.empty();
+    descriptor << (application ? "shadow-state-4\n" : "shadow-state-2\n")
+               << native_os() << '\n' << native_architecture() << '\n'
+               << (application ? application_protocol_version : protocol_version) << '\n' << artifact.identity.generation << '\n'
                << artifact.identity.label << '\n' << artifact.identity.object << '\n'
-               << artifact.digest << '\n' << artifact.mode << '\n' << artifact.fault_after << '\n'
-               << (artifact.launch == WorkerLaunch::qnx_guest_candidate ? "qnx-guest-16-mib" : "standard") << '\n';
+               << artifact.digest << '\n';
+    if (application) {
+        descriptor << artifact.contract_stamp << '\n' << artifact.input_size << '\n' << artifact.output_size << '\n'
+                   << artifact.adapter_abi << '\n' << artifact.arguments.size() << '\n';
+        for (const auto& arg : artifact.arguments) descriptor << arg << '\n';
+    } else {
+        descriptor << artifact.mode << '\n' << artifact.fault_after << '\n'
+                   << (artifact.launch == WorkerLaunch::qnx_guest_candidate ? "qnx-guest-16-mib" : "standard") << '\n';
+    }
     auto content = descriptor.str();
     Checksum checksum;
     checksum.add(content);
@@ -294,10 +303,10 @@ StoredArtifact DeploymentState::read_current() const {
     File file{open(path("current").c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)};
     if (file.fd < 0) fail("state_current_open_failed");
     struct stat info{};
-    if (fstat(file.fd, &info) || !S_ISREG(info.st_mode) || info.st_size <= 0 || info.st_size > 1024)
+    if (fstat(file.fd, &info) || !S_ISREG(info.st_mode) || info.st_size <= 0 || info.st_size > 2048)
         fail("state_invalid_descriptor");
     std::string content;
-    char bytes[1024];
+    char bytes[2048];
     while (const auto count = read_bytes(file.fd, bytes, sizeof(bytes))) {
         content.append(bytes, static_cast<std::size_t>(count));
         if (content.size() > sizeof(bytes)) fail("state_invalid_descriptor");
@@ -314,24 +323,46 @@ StoredArtifact DeploymentState::read_current() const {
         if (!std::getline(descriptor, text) || descriptor.eof()) fail("state_invalid_descriptor");
         return text;
     };
-    if (line() != "shadow-state-2" || line() != native_os() || line() != native_architecture() ||
-        line() != std::to_string(protocol_version)) fail("state_incompatible_descriptor");
+    const auto format = line();
+    const bool application = format == "shadow-state-4";
+    if ((!application && format != "shadow-state-2") || line() != native_os() ||
+        line() != native_architecture() ||
+        line() != std::to_string(application ? application_protocol_version : protocol_version))
+        fail("state_incompatible_descriptor");
     StoredArtifact artifact;
     artifact.identity.generation = parse_unsigned(line());
     artifact.identity.label = line();
     artifact.identity.object = line();
     artifact.digest = line();
-    artifact.mode = line();
-    artifact.fault_after = parse_unsigned(line());
-    const auto profile = line();
+    if (application) {
+        artifact.contract_stamp = line();
+        artifact.input_size = parse_unsigned(line());
+        artifact.output_size = parse_unsigned(line());
+        artifact.adapter_abi = parse_unsigned(line());
+        const auto argc = parse_unsigned(line());
+        if (artifact.contract_stamp.empty() || artifact.contract_stamp.size() > SHADOW_APPLICATION_ID_CAPACITY + 2 * 64 + 2 ||
+            !artifact.input_size || artifact.input_size > SHADOW_APPLICATION_PAYLOAD_CAPACITY ||
+            !artifact.output_size || artifact.output_size > SHADOW_APPLICATION_PAYLOAD_CAPACITY ||
+            artifact.adapter_abi > SHADOW_APPLICATION_ABI || argc > max_worker_arguments)
+            fail("state_invalid_descriptor");
+        for (unsigned i = 0; i < argc; ++i) {
+            auto arg = line();
+            if (!valid_worker_argument(arg)) fail("state_invalid_descriptor");
+            artifact.arguments.push_back(std::move(arg));
+        }
+    } else {
+        artifact.mode = line();
+        artifact.fault_after = parse_unsigned(line());
+        const auto profile = line();
+        if (!valid_worker_mode(artifact.mode) || artifact.fault_after > 1000000 ||
+            (profile != "standard" && profile != "qnx-guest-16-mib")) fail("state_invalid_descriptor");
+        if (profile == "qnx-guest-16-mib") artifact.launch = WorkerLaunch::qnx_guest_candidate;
+    }
     const auto& object = artifact.identity.object;
     if (descriptor.peek() != EOF || !valid_artifact_label(artifact.identity.label) ||
         !generated_name(object, "object-") ||
-        artifact.digest.size() != 16 || artifact.digest.find_first_not_of("0123456789abcdef") != std::string::npos ||
-        !valid_worker_mode(artifact.mode) || artifact.fault_after > 1000000 ||
-        (profile != "standard" && profile != "qnx-guest-16-mib"))
+        artifact.digest.size() != 16 || artifact.digest.find_first_not_of("0123456789abcdef") != std::string::npos)
         fail("state_invalid_descriptor");
-    if (profile == "qnx-guest-16-mib") artifact.launch = WorkerLaunch::qnx_guest_candidate;
     artifact.executable = path(object);
     File object_file{open(artifact.executable.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)};
     if (object_file.fd < 0) fail("state_object_open_failed");

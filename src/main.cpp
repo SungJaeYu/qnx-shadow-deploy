@@ -4,6 +4,7 @@
 #include "shadow/deployment_state.hpp"
 #include "shadow/io.hpp"
 #include "shadow/live_range.hpp"
+#include "shadow/live_application.hpp"
 #include "shadow/policy.hpp"
 #include "shadow/process.hpp"
 #include "shadow/schedule.hpp"
@@ -16,6 +17,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <fcntl.h>
 #include <future>
@@ -114,9 +116,9 @@ struct PipeAliases {
     bool stderr_pipe = false;
 };
 
-PipeAliases pipe_aliases(int argc, char** argv, bool range_input) {
+PipeAliases pipe_aliases(int argc, char** argv, std::string_view option) {
     PipeAliases aliases;
-    const std::string_view option = range_input ? "--live-range-fd" : "--output-fd";
+    const bool range_input = option != "--output-fd";
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::string_view(argv[i]) != option) continue;
         // Check every occurrence before parsing can print help or an error. The
@@ -330,12 +332,44 @@ void retire(std::unique_ptr<shadow::WorkerProcess>& worker, WorkerPhaseTiming* t
     worker.reset();
     if (timing) timing->retirement_end_ns = shadow::monotonic_ns();
 }
-void observation(std::ostream& out, const shadow::Observation& o, const shadow::Sample& sample) {
+void payload_hex(std::ostream& out, const shadow::Payload& payload, std::size_t size) {
+    constexpr char hex[] = "0123456789abcdef";
+    out << '"';
+    for (std::size_t i = 0; i < size; ++i) out << hex[payload[i] >> 4] << hex[payload[i] & 15];
+    out << '"';
+}
+
+void application_output(std::ostream& out, const shadow::ServiceEstimate& estimate,
+                        const shadow::ApplicationContract& app) {
+    if (app.native) {
+        out << "\"payload_hex\":";
+        payload_hex(out, estimate.payload, app.output_size());
+    } else {
+        shadow::ScalarOutput output{};
+        std::memcpy(&output, estimate.payload.data(), sizeof(output));
+        const auto precision = out.precision();
+        out << std::setprecision(std::numeric_limits<double>::max_digits10) << "\"value\":";
+        value(out, output.value);
+        out << ",\"rate_per_s\":";
+        value(out, output.rate_per_s);
+        out.precision(precision);
+    }
+}
+
+void observation(std::ostream& out, const shadow::Observation& o, const shadow::ServiceSample& sample,
+                 const shadow::ApplicationContract& app) {
     if (o.status == shadow::TransportStatus::unavailable) { out << "null"; return; }
-    out << "{\"position\":";
-    if (o.status == shadow::TransportStatus::ok) value(out, o.estimate.position_m);
-    else out << "null";
-    out << ",\"latency_ms\":";
+    out << "{";
+    if (app.id.empty()) {
+        out << "\"position\":";
+        if (o.status == shadow::TransportStatus::ok) value(out, o.estimate.position_m);
+        else out << "null";
+        out << ',';
+    } else if (o.status == shadow::TransportStatus::ok) {
+        application_output(out, o.estimate, app);
+        out << ',';
+    }
+    out << "\"latency_ms\":";
     value(out, o.completed_ns >= sample.acquired_ns ? static_cast<double>(o.completed_ns - sample.acquired_ns) / 1e6 : 0);
     out << "}";
 }
@@ -361,11 +395,12 @@ void artifact_json(std::ostream& out, const shadow::ArtifactIdentity* identity) 
     out << '}';
 }
 struct SampleTelemetry {
-    const shadow::Sample& sample;
+    const shadow::ServiceSample& sample;
     const shadow::Observation& baseline;
     const shadow::Observation& candidate;
     const shadow::Decision& decision;
     const shadow::AcquisitionTiming& timing;
+    const shadow::ApplicationContract& app;
     double seconds;
     std::optional<double> truth;
     shadow::Phase phase;
@@ -401,14 +436,30 @@ void serialize_sample(std::ostream& out, const SampleTelemetry& record) {
     if (record.live_input) {
         out << ",\"acquired_ns\":" << sample.acquired_ns;
     }
-    out << ",\"input\":" << sample.position_m << ",\"baseline\":";
-    observation(out, record.baseline, sample);
+    out << ",\"input\":";
+    if (record.app.native) {
+        payload_hex(out, sample.payload, record.app.input_size());
+    } else if (record.app.scalar()) {
+        double input = 0;
+        std::memcpy(&input, sample.payload.data(), sizeof(input));
+        value(out, input);
+    } else {
+        value(out, sample.position_m);
+    }
+    out << ",\"baseline\":";
+    observation(out, record.baseline, sample, record.app);
     out << ",\"candidate\":";
-    observation(out, record.candidate, sample);
+    observation(out, record.candidate, sample, record.app);
     out << ",\"phase\":\"" << name(record.phase) << "\",\"source\":\"" << name(decision.source)
               << "\",\"output\":";
     if (decision.output) {
-        value(out, decision.output->position_m);
+        if (record.app.id.empty()) {
+            value(out, decision.output->position_m);
+        } else {
+            out << '{';
+            application_output(out, *decision.output, record.app);
+            out << '}';
+        }
     } else {
         out << "null";
     }
@@ -525,13 +576,13 @@ private:
 } // namespace
 int main(int argc, char** argv) {
     using namespace shadow;
-    const auto output_aliases = pipe_aliases(argc, argv, false);
-    const auto range_aliases = pipe_aliases(argc, argv, true);
-    if (output_aliases.stderr_pipe || range_aliases.stderr_pipe) return 2;
-    if (output_aliases.stdout_pipe || range_aliases.stdout_pipe) {
-        std::cerr << (range_aliases.stdout_pipe ? "shadow-demo: --live-range-fd must be separate from stdout\n" :
-                                                "shadow-demo: --output-fd must be separate from stdout\n");
-        return 2;
+    for (const auto* option : {"--output-fd", "--live-range-fd", "--application-fd"}) {
+        const auto aliases = pipe_aliases(argc, argv, option);
+        if (aliases.stderr_pipe) return 2;
+        if (aliases.stdout_pipe) {
+            std::cerr << "shadow-demo: " << option << " must be separate from stdout\n";
+            return 2;
+        }
     }
     try {
 #if defined(__QNXNTO__) && defined(__x86_64__)
@@ -544,7 +595,7 @@ int main(int argc, char** argv) {
         std::string manifest, trace_path, control_socket, config_path;
         bool control_stdin = false, scenario_set = false, phase_timing = false;
         bool no_telemetry = false, qnx_guest_profile = false, initialize_state = false;
-        int output_fd = -1, live_range_fd = -1;
+        int output_fd = -1, live_range_fd = -1, application_fd = -1;
         unsigned stage_at = 20;
         unsigned samples = 180;
         std::optional<unsigned> period_override, deadline_override, qualify_override, probation_override;
@@ -561,6 +612,7 @@ int main(int argc, char** argv) {
                              "  [--phase-timing] (up to 4096 samples on stderr after the run)\n"
                              "  [--sensor-trace PATH] (one integer millimetre value per sample)\n"
                              "  [--live-range-fd FD] (dedicated pipe reader for live millimetre records)\n"
+                             "  [--application-fd FD] (dedicated application input pipe)\n"
                              "Live deployment mode starts baseline only. Stage after N completed inputs or send\n"
                              "  stage PATH / cancel commands on stdin, or submit using shadowctl.\n"
                              "Scenarios: promote, reject-units, reject-delay, reject-nan, reject-stale,\n"
@@ -601,6 +653,11 @@ int main(int argc, char** argv) {
                 live_range_fd = static_cast<int>(number(argument));
                 if (live_range_fd <= STDERR_FILENO)
                     throw std::invalid_argument("--live-range-fd requires an integer descriptor above 2");
+            } else if (option == "--application-fd") {
+                if (application_fd != -1) throw std::invalid_argument("--application-fd must appear only once");
+                application_fd = static_cast<int>(number(argument));
+                if (application_fd <= STDERR_FILENO)
+                    throw std::invalid_argument("--application-fd requires an integer descriptor above 2");
             } else if (option == "--samples") samples = number(argument);
             else if (option == "--period-ms") period_override = number(argument);
             else if (option == "--deadline-ms") deadline_override = number(argument);
@@ -621,6 +678,12 @@ int main(int argc, char** argv) {
         if (rolling && control_socket.empty()) throw std::invalid_argument("rolling deployment requires --control-socket");
         if (initialize_state && !durable) throw std::invalid_argument("--initialize-state requires durable deployment");
         Contract contract = config.contract;
+        const auto& app = contract.application;
+        if (app.id.empty() != (application_fd == -1))
+            throw std::invalid_argument("--application-fd and an application profile are required together");
+        if (!app.id.empty() && (!split_output || !rolling || qnx_guest_profile ||
+                               live_range_fd != -1 || !trace_path.empty()))
+            throw std::invalid_argument("application profiles require rolling deployment, --output-fd and application input");
         const unsigned period_ms = period_override.value_or(contract.period_ns / 1000000);
         const unsigned deadline_ms = deadline_override.value_or(contract.deadline_ns / 1000000);
         const unsigned qualify = qualify_override.value_or(contract.qualification_samples);
@@ -682,6 +745,15 @@ int main(int argc, char** argv) {
                 throw std::invalid_argument("--live-range-fd requires a separate input pipe");
             range_input.emplace(live_range_fd);
         }
+        std::optional<LiveApplicationInput> application_input;
+        if (application_fd != -1) {
+            if (aliases_range_pipe(application_fd, output_fd) || aliases_range_pipe(application_fd, STDIN_FILENO))
+                throw std::invalid_argument("--application-fd requires a separate input pipe");
+            application_input.emplace(application_fd, contract);
+            if (authority.record_limit < 512)
+                throw std::invalid_argument("application authority pipe requires PIPE_BUF of at least 512 bytes");
+        }
+        const bool external_input = range_input || application_input;
         const bool bounded_telemetry = split_output ||
             (!control_socket.empty() && AtomicPipe::prepare(STDOUT_FILENO).record_limit);
         Telemetry telemetry(bounded_telemetry, no_telemetry);
@@ -692,14 +764,25 @@ int main(int argc, char** argv) {
         // Keep records alive until both dispatch threads have joined, including on exceptions.
         std::vector<PhaseTiming> phase_records(phase_timing ? std::min(samples, phase_timing_capacity) : 0);
         StoredArtifact incumbent{{0, "baseline", "generation-0"}, worker, baseline_mode, {},
-                                 fault_after, WorkerLaunch::standard};
+                                 app.id.empty() ? fault_after : 0, WorkerLaunch::standard, app.stamp()};
+        if (!app.id.empty()) {
+            incumbent.input_size = app.input_size();
+            incumbent.output_size = app.output_size();
+            incumbent.adapter_abi = app.adapter_abi();
+            incumbent.arguments = config.worker_arguments;
+        }
         std::optional<DeploymentState> store;
         if (durable) {
             store.emplace(config.state_directory, initialize_state);
             incumbent = initialize_state ? store->pin(std::move(incumbent)) : store->read_current();
         }
+        if (incumbent.contract_stamp != app.stamp() || (!app.id.empty() &&
+            (incumbent.input_size != app.input_size() || incumbent.output_size != app.output_size() ||
+             incumbent.adapter_abi != app.adapter_abi())))
+            throw std::invalid_argument("durable incumbent contract does not match the configured application");
         auto baseline = std::make_unique<WorkerProcess>(incumbent.executable, incumbent.mode,
-                                                       incumbent.fault_after, incumbent.launch);
+                                                       incumbent.fault_after, incumbent.launch, app.peer(),
+                                                       incumbent.arguments);
         if (initialize_state) store->seed(incumbent);
         else if (store) store->reconcile_objects(incumbent.identity);
         StoredArtifact staging_artifact;
@@ -718,7 +801,7 @@ int main(int argc, char** argv) {
         std::unique_ptr<WorkerProcess> candidate;
         if (!live) candidate = std::make_unique<WorkerProcess>(worker, candidate_mode, fault_after, candidate_launch);
         std::unique_ptr<CandidateStager> stager;
-        std::deque<Sample> history;
+        std::deque<ServiceSample> history;
         Commands commands;
         unsigned generation = incumbent.identity.generation;
         StagingStatus staging_status;
@@ -739,7 +822,7 @@ int main(int argc, char** argv) {
             persistence_start_failed = false;
             stage_deadline_ns = monotonic_ns() + storage_timeout_ns;
             stager = std::make_unique<CandidateStager>(path,
-                std::vector<Sample>(history.begin(), history.end()), contract, candidate_launch, generation,
+                std::vector<ServiceSample>(history.begin(), history.end()), contract, candidate_launch, generation,
                 store ? &*store : nullptr);
             control_event(telemetry, generation, after_sequence, "stage_requested", "manifest_validation_pending");
             return true;
@@ -769,20 +852,32 @@ int main(int argc, char** argv) {
         unsigned last_selected_sequence = 0;
         unsigned last_delivered_sequence = 0;
         out << std::setprecision(10);
-        out << "{\"type\":\"meta\",\"schema\":" << (live ? 2 : 1) << ",\"backend\":\"" << WorkerProcess::backend()
+        out << "{\"type\":\"meta\",\"schema\":" << (app.id.empty() ? (live ? 2 : 1) : 3) << ",\"backend\":\"" << WorkerProcess::backend()
                   << "\",\"scenario\":\"" << scenario << "\",\"baseline_pid\":" << baseline->pid()
                   << ",\"candidate_pid\":" << (candidate ? candidate->pid() : -1) << ",\"period_ms\":" << period_ms
                   << ",\"deadline_ms\":" << deadline_ms << ",\"ipc_budget_ms\":" << deadline_ms * 0.75
                   << ",\"qualification_samples\":" << qualify
-                  << ",\"probation_samples\":" << probation << ",\"position_unit\":\"m\""
-                  << ",\"residual_allowance_m\":" << std::setprecision(std::numeric_limits<double>::max_digits10)
-                  << contract.residual_allowance_m << std::setprecision(10)
-                  << ",\"residual_excess_samples\":" << contract.residual_excess_samples
-                  << ",\"residual_demo_lag\":" << (contract.residual_demo_lag ? "true" : "false");
+                  << ",\"probation_samples\":" << probation;
+        if (app.id.empty()) {
+            out << ",\"position_unit\":\"m\"" << ",\"residual_allowance_m\":"
+                << std::setprecision(std::numeric_limits<double>::max_digits10) << contract.residual_allowance_m
+                << std::setprecision(10) << ",\"residual_excess_samples\":" << contract.residual_excess_samples
+                << ",\"residual_demo_lag\":" << (contract.residual_demo_lag ? "true" : "false");
+        } else {
+            out << ",\"contract_id\":\"" << app.id << "\",\"application\":\""
+                << (app.native ? "native-v1" : "scalar-v1") << '"';
+            if (app.native) out << ",\"input_size\":" << app.input_size()
+                                << ",\"output_size\":" << app.output_size();
+            if (app.scalar()) out << ",\"quantity\":\"" << app.quantity << "\",\"unit\":\"" << app.unit << '"'
+                << ",\"minimum_value\":" << app.minimum << ",\"maximum_value\":" << app.maximum
+                << ",\"maximum_rate_per_s\":" << app.max_rate << ",\"maximum_step\":" << app.max_step
+                << ",\"rollback_slew_per_s\":" << app.rollback_slew << ",\"residual_allowance\":" << app.residual
+                << ",\"residual_excess_samples\":" << contract.residual_excess_samples;
+        }
         out << ",\"producer_run_id\":\"" << producer_run_id << "\"";
         out << ",\"requested_inputs\":" << samples
-            << ",\"release_policy\":\"" << (range_input ? "acquisition-relative" : "guarded-fixed-grid") << '\"';
-        if (!range_input) {
+            << ",\"release_policy\":\"" << (external_input ? "acquisition-relative" : "guarded-fixed-grid") << '\"';
+        if (!external_input) {
             out << ",\"guarded_release_proof\":1";
         }
         if (rolling) {
@@ -792,6 +887,7 @@ int main(int argc, char** argv) {
         if (qnx_guest_profile) out << ",\"candidate_launch_profile\":\"qnx-guest-16-mib\"";
         if (!trace.empty()) out << ",\"input_source\":\"sensor-trace-mm\"";
         if (range_input) out << ",\"input_source\":\"live-range-mm\"";
+        if (application_input) out << ",\"input_source\":\"application-pipe\"";
         out << "}\n";
         telemetry.emit();
         const char* input_error = nullptr;
@@ -828,7 +924,7 @@ int main(int argc, char** argv) {
                             staging_status = stager->status();
                             candidate = std::move(prepared.worker);
                             staging_artifact = std::move(prepared.artifact);
-                            supervisor.begin_shadowing(prepared.last_replayed);
+                            supervisor.begin_shadowing(prepared.last_replayed, prepared.replay_monitor);
                             control_event(telemetry, generation, i - 1, "replay_complete", "live_qualification_required", staging_status);
                         }
                     }
@@ -868,10 +964,14 @@ int main(int argc, char** argv) {
                     }
                 }
             }
-            Sample sample{};
+            ServiceSample sample{};
             const auto ipc_budget_ns = contract.deadline_ns * 3 / 4;
-            if (range_input) {
-                input_error = range_input->receive(i, monotonic_ns() + contract.period_ns, ipc_budget_ns, sample);
+            if (external_input) {
+                const auto wait_ns = application_input && i == 1 ? std::uint64_t{1'000'000'000} :
+                    contract.period_ns;
+                const auto wait_deadline = monotonic_ns() + wait_ns;
+                input_error = range_input ? range_input->receive(i, wait_deadline, ipc_budget_ns, sample) :
+                    application_input->receive(i, wait_deadline, ipc_budget_ns, sample);
                 if (interrupted) { input_error = nullptr; break; }
                 if (input_error) {
                     supervisor.stop_output(input_error);
@@ -894,7 +994,7 @@ int main(int argc, char** argv) {
             double truth = 0;
             if (!trace.empty()) {
                 sample.position_m = trace[i - 1];
-            } else if (!range_input) {
+            } else if (!external_input) {
                 truth = 10 + 0.5 * seconds + std::sin(seconds * 0.6);
                 sample.position_m = truth + 0.08 * std::sin(static_cast<double>(i) * 1.7);
             }
@@ -929,7 +1029,7 @@ int main(int argc, char** argv) {
                                                       candidate_timing ? &candidate_timing->exchange : nullptr);
             }
             if (bf.valid()) b = collect(bf, baseline_timing);
-            const bool candidate_pending = split_output && supervisor.phase() == Phase::shadowing && cf.valid()
+            const bool candidate_pending = split_output && !supervisor.application_promotion_ready() && supervisor.phase() == Phase::shadowing && cf.valid()
                 && cf.wait_for(std::chrono::nanoseconds::zero()) == std::future_status::timeout;
             if (cf.valid() && !candidate_pending) c = collect(cf, candidate_timing);
             DurableCommit durable_commit = commit_authorized ? DurableCommit::authorized : DurableCommit::waiting;
@@ -975,14 +1075,27 @@ int main(int argc, char** argv) {
                 last_selected_sequence = i;
                 std::ostringstream record;
                 record << std::setprecision(10)
-                       << "{\"type\":\"authoritative_output\",\"schema\":1,\"producer_run_id\":\"" << producer_run_id
-                       << "\",\"sequence\":" << i << ",\"source\":\"" << name(decision.source)
-                       << "\",\"position_m\":" << decision.output->position_m
-                       << ",\"deadline_ns\":" << deadline;
+                       << "{\"type\":\"authoritative_output\",\"schema\":" << (app.id.empty() ? 1 : 2)
+                       << ",\"producer_run_id\":\"" << producer_run_id
+                       << "\",\"sequence\":" << i << ",\"source\":\"" << name(decision.source) << '"';
+                if (app.id.empty()) {
+                    record << ",\"position_m\":" << decision.output->position_m;
+                } else {
+                    record << ",\"contract_id\":\"" << app.id << '"';
+                    if (app.scalar()) record << ",\"unit\":\"" << app.unit << '"';
+                    record << ',' << std::setprecision(std::numeric_limits<double>::max_digits10);
+                    application_output(record, *decision.output, app);
+                }
+                record << ",\"deadline_ns\":" << deadline;
                 if (rolling) {
                     record << ",\"output_artifact\":";
-                    artifact_json(record, decision.source == Source::candidate ?
-                                           &staging_artifact.identity : &incumbent.identity);
+                    const auto& identity = decision.source == Source::candidate ?
+                        staging_artifact.identity : incumbent.identity;
+                    if (app.id.empty()) artifact_json(record, &identity);
+                    else {
+                        json_string(record, identity.label);
+                        record << ",\"output_generation\":" << identity.generation;
+                    }
                 }
                 record << "}\n";
                 const auto bytes = record.str();
@@ -1012,7 +1125,8 @@ int main(int argc, char** argv) {
             bool shadow_qualification_omitted = false;
             if (candidate_pending) {
                 c = collect(cf, candidate_timing);
-                shadow_qualification_omitted = supervisor.finish_pending_candidate(sample, c, decision);
+                const bool checked = supervisor.finish_pending_candidate(sample, c, decision);
+                shadow_qualification_omitted = checked && app.id.empty();
                 if (shadow_qualification_omitted) ++shadow_qualification_omissions;
             }
             if (supervisor.phase() == Phase::finalizing) {
@@ -1049,12 +1163,12 @@ int main(int argc, char** argv) {
                 }
             }
             const SampleTelemetry record{
-                sample, b, c, decision, timing,
-                seconds, trace.empty() && !range_input ? std::optional<double>{truth} : std::nullopt,
+                sample, b, c, decision, timing, app,
+                seconds, trace.empty() && !external_input ? std::optional<double>{truth} : std::nullopt,
                 supervisor.phase(), active_owner, generation,
                 baseline ? baseline->pid() : -1, candidate ? candidate->pid() : -1,
                 start, next_release, selected_ns, previous_work_completed_ns, publication_miss,
-                static_cast<bool>(range_input), split_output, shadow_qualification_omitted, output_delivered,
+                external_input, split_output, shadow_qualification_omitted, output_delivered,
                 delivery_error, rolling ? &incumbent.identity : nullptr,
                 rolling ? &staging_artifact.identity : nullptr,
             };
@@ -1088,7 +1202,7 @@ int main(int argc, char** argv) {
             finish_hook();
             if (supervisor.phase() == Phase::failed) break;
             previous_work_completed_ns = monotonic_ns();
-            next_release = range_input
+            next_release = external_input
                 ? next_live_read_ns(sample.acquired_ns, previous_work_completed_ns, contract.period_ns)
                 : next_grid_release_ns(start, sample.acquired_ns, previous_work_completed_ns, contract.period_ns);
         }
@@ -1156,7 +1270,7 @@ int main(int argc, char** argv) {
             out << ",\"incumbent\":";
             artifact_json(out, &incumbent.identity);
         }
-        if (range_input) {
+        if (external_input) {
             out << ",\"input_error\":";
             if (input_error) json_string(out, input_error); else out << "null";
         }

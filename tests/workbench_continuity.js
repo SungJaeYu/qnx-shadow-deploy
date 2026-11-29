@@ -8,6 +8,7 @@ const elements = new Map();
 const element = () => ({
   children: [], textContent: "", value: "promote",
   addEventListener() {},
+  setAttribute(name, value) { this[name] = value; },
   replaceChildren() { this.children = []; },
   append(...children) { this.children.push(...children); },
   prepend(child) { this.children.unshift(child); }
@@ -123,3 +124,18 @@ assert.deepEqual(eventRows(), [
   ["#5", "output stopped", "output reader disconnected"],
   ["#4", "candidate promoted", "qualification passed"]
 ]);
+
+evaluate(`reset(); accept({type: "meta", schema: 3, backend: "host-posix-pipes",
+  application: "scalar-v1", unit: "degC", quantity: "enclosure_temperature",
+  contract_id: "enclosure-temp-v1", input_source: "application-pipe"}, true);
+accept({type: "sample", sequence: 1, time_s: .08, truth: null, input: 22,
+  candidate: {value: 22.1, rate_per_s: .2}, output: {value: 22, rate_per_s: .2},
+  phase: "idle", source: "baseline", decision_latency_ms: 1}, true);`);
+assert.match(shown("backend"), /enclosure temperature.*degC/);
+assert.equal(shown("reference-label"), "Sensor input");
+assert.equal(evaluate("chartUnit()"), "degC");
+assert.equal(evaluate("selectedValue(samples[0])"), 22);
+assert.equal(evaluate("candidateValue(samples[0])"), 22.1);
+assert.throws(() => evaluate(`accept({type: "sample", sequence: 2, time_s: .16,
+  truth: null, input: 22, output: 22}, true);`), /Invalid scalar sample record/);
+assert.match(document.getElementById("chart")["aria-label"], /enclosure temperature in degC/);

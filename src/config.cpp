@@ -1,8 +1,10 @@
 #include "shadow/config.hpp"
+#include "shadow/staging.hpp"
 #include <charconv>
 #include <cmath>
 #include <fstream>
 #include <locale>
+#include <map>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -34,6 +36,20 @@ double allowance_m(const std::string& value) {
     return meters;
 }
 
+double finite_number(const std::string& value) {
+    std::istringstream input(value);
+    input.imbue(std::locale::classic());
+    double number = 0;
+    if (!(input >> std::noskipws >> number) || !input.eof() || !std::isfinite(number))
+        throw std::invalid_argument("expected a finite number");
+    return number;
+}
+
+std::string identifier(const std::string& value) {
+    if (!valid_artifact_label(value)) throw std::invalid_argument("expected a bounded identifier");
+    return value;
+}
+
 bool boolean(const std::string& value) {
     if (value == "true") return true;
     if (value == "false") return false;
@@ -48,18 +64,31 @@ ServiceConfig read_service_config(const std::string& path) {
     ServiceConfig config;
     auto& contract = config.contract;
     std::set<std::string> seen;
+    std::string application_format;
+    std::map<std::string, std::string> worker_fields;
+    unsigned worker_argc = 0;
+    auto& app = contract.application;
     std::string line;
     unsigned line_number = 0;
-    while (std::getline(input, line)) {
+    char config_bytes[8193];
+    input.read(config_bytes, sizeof(config_bytes));
+    if (input.bad()) throw std::invalid_argument("cannot read config: " + path);
+    if (input.gcount() == sizeof(config_bytes))
+        throw std::invalid_argument("config exceeds 8192 bytes: " + path);
+    std::istringstream lines(std::string(config_bytes, static_cast<std::size_t>(input.gcount())));
+    while (std::getline(lines, line)) {
         ++line_number;
-        line = trim(line);
-        if (line.empty() || line.front() == '#') continue;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const auto whole = trim(line);
+        if (whole.empty() || whole.front() == '#') continue;
         const auto location = path + ":" + std::to_string(line_number) + ": ";
         const auto separator = line.find('=');
-        if (separator == std::string::npos || line.find('=', separator + 1) != std::string::npos)
-            throw std::invalid_argument(location + "expected key=value");
+        if (separator == std::string::npos) throw std::invalid_argument(location + "expected key=value");
         const auto key = trim(line.substr(0, separator));
-        const auto value = trim(line.substr(separator + 1));
+        const bool worker_arg = key.rfind("worker_arg_", 0) == 0;
+        if (!worker_arg && line.find('=', separator + 1) != std::string::npos)
+            throw std::invalid_argument(location + "expected key=value");
+        const auto value = worker_arg ? line.substr(separator + 1) : trim(line.substr(separator + 1));
         if (!seen.insert(key).second) throw std::invalid_argument(location + "duplicate key " + key);
         try {
             if (key == "period_ms") contract.period_ns = positive_integer(value, 1000) * 1000000ULL;
@@ -69,6 +98,22 @@ ServiceConfig read_service_config(const std::string& path) {
             else if (key == "residual_allowance_m") contract.residual_allowance_m = allowance_m(value);
             else if (key == "residual_excess_samples") contract.residual_excess_samples = positive_integer(value, 1000000);
             else if (key == "residual_demo_lag") contract.residual_demo_lag = boolean(value);
+            else if (key == "worker_argc")
+                worker_argc = value == "0" ? 0 : positive_integer(value, max_worker_arguments);
+            else if (worker_arg) {
+                if (!valid_worker_argument(value))
+                    throw std::invalid_argument("expected one bounded printable ASCII argument");
+                worker_fields.emplace(key, value);
+            } else if (key == "application") application_format = value;
+            else if (key == "contract_id") app.id = identifier(value);
+            else if (key == "quantity") app.quantity = identifier(value);
+            else if (key == "unit") app.unit = identifier(value);
+            else if (key == "minimum_value") app.minimum = finite_number(value);
+            else if (key == "maximum_value") app.maximum = finite_number(value);
+            else if (key == "maximum_rate_per_s") app.max_rate = finite_number(value);
+            else if (key == "maximum_step") app.max_step = finite_number(value);
+            else if (key == "rollback_slew_per_s") app.rollback_slew = finite_number(value);
+            else if (key == "residual_allowance") app.residual = finite_number(value);
             else if (key == "deployment") {
                 if (value == "single") config.deployment = DeploymentMode::single;
                 else if (value == "continuous") config.deployment = DeploymentMode::continuous;
@@ -83,7 +128,47 @@ ServiceConfig read_service_config(const std::string& path) {
             throw std::invalid_argument(location + key + ": " + error.what());
         }
     }
-    if (input.bad() || !input.eof()) throw std::invalid_argument("cannot read config: " + path);
+    const bool has_application = seen.count("application") != 0;
+    if (has_application && (app.id.empty() || app.id.size() > SHADOW_APPLICATION_ID_CAPACITY ||
+                            seen.count("residual_allowance_m") ||
+                            seen.count("residual_demo_lag")))
+        throw std::invalid_argument("application requires contract_id and excludes range settings");
+    const std::string scalar_keys[]{"quantity", "unit", "minimum_value", "maximum_value", "maximum_rate_per_s",
+        "maximum_step", "rollback_slew_per_s", "residual_allowance"};
+    for (const auto& key : scalar_keys)
+        if (static_cast<bool>(seen.count(key)) != (application_format == "scalar-v1"))
+            throw std::invalid_argument("scalar-v1 requires all scalar settings, including " + key);
+    if (application_format == "scalar-v1") {
+        if (!seen.count("residual_excess_samples") || app.minimum >= app.maximum || app.max_rate <= 0 ||
+            app.max_step <= 0 || app.rollback_slew < 0 || app.residual < 0)
+            throw std::invalid_argument("invalid scalar limits or missing residual_excess_samples");
+    } else if (application_format == "native-v1") {
+#ifdef SHADOW_NATIVE_APPLICATION
+        app.native = shadow_linked_application();
+        const auto* native = app.native;
+        if (!native || native->abi != SHADOW_APPLICATION_ABI || native->descriptor_size != sizeof(*native) ||
+            !native->contract_id || app.id != native->contract_id ||
+            !native->input_size || native->input_size > SHADOW_APPLICATION_PAYLOAD_CAPACITY ||
+            !native->output_size || native->output_size > SHADOW_APPLICATION_PAYLOAD_CAPACITY ||
+            native->monitor_size > SHADOW_APPLICATION_MONITOR_CAPACITY ||
+            !native->accept_input || !native->accept_output || !native->allow_switch || !native->allow_fallback)
+            throw std::invalid_argument("linked native application does not match the configured contract");
+#else
+        throw std::invalid_argument("native-v1 requires a broker with a linked application");
+#endif
+        if (seen.count("residual_excess_samples"))
+            throw std::invalid_argument("native-v1 does not use scalar residual settings");
+    } else if (has_application || !app.id.empty()) {
+        throw std::invalid_argument("expected application=scalar-v1 or application=native-v1");
+    }
+    if ((!has_application && (seen.count("worker_argc") || !worker_fields.empty())) ||
+        worker_fields.size() != worker_argc)
+        throw std::invalid_argument("invalid application worker argument count");
+    for (unsigned i = 0; i < worker_argc; ++i) {
+        const auto entry = worker_fields.find("worker_arg_" + std::to_string(i));
+        if (entry == worker_fields.end()) throw std::invalid_argument("missing application worker argument");
+        config.worker_arguments.push_back(entry->second);
+    }
     if ((config.deployment == DeploymentMode::durable) != !config.state_directory.empty())
         throw std::invalid_argument("state_directory is required only for durable deployment");
     return config;

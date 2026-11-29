@@ -1,5 +1,6 @@
 #pragma once
 #include "shadow/protocol.hpp"
+#include "shadow/worker_arguments.hpp"
 #include <future>
 #include <memory>
 #include <string>
@@ -29,15 +30,16 @@ inline constexpr char qnx_candidate_exec_option[] = "--internal-qnx-candidate-ex
 class WorkerProcess {
 public:
     WorkerProcess(const std::string& executable, const std::string& mode, unsigned fault_after,
-                  WorkerLaunch launch = WorkerLaunch::standard);
+                  WorkerLaunch launch = WorkerLaunch::standard, const ApplicationPeer& peer = {},
+                  const WorkerArguments& application_args = {});
     ~WorkerProcess();
     WorkerProcess(const WorkerProcess&) = delete;
     WorkerProcess& operator=(const WorkerProcess&) = delete;
-    std::future<Observation> submit(Sample sample, std::uint64_t absolute_deadline_ns,
+    std::future<Observation> submit(ServiceSample sample, std::uint64_t absolute_deadline_ns,
                                     WorkerExchangeTiming* timing = nullptr);
 #ifdef __QNXNTO__
     // A side-channel connection belongs to the process and can be used by the broker thread.
-    Observation exchange_direct(const Sample& sample, std::uint64_t absolute_deadline_ns,
+    Observation exchange_direct(const ServiceSample& sample, std::uint64_t absolute_deadline_ns,
                                 WorkerExchangeTiming* timing = nullptr);
 #endif
     int pid() const;

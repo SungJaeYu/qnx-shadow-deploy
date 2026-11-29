@@ -10,8 +10,9 @@ constexpr std::size_t history_capacity = 64;
 struct CandidateManifest {
     std::string artifact, executable, mode;
     unsigned replay_samples = 0, fault_after = 0;
+    WorkerArguments arguments{};
 };
-CandidateManifest read_manifest(const std::string& path);
+CandidateManifest read_manifest(const std::string& path, const ApplicationContract& application = {});
 bool valid_artifact_label(const std::string& label);
 bool valid_worker_mode(const std::string& mode);
 const char* native_architecture();
@@ -26,6 +27,9 @@ struct StoredArtifact {
     std::string executable, mode, digest;
     unsigned fault_after = 0;
     WorkerLaunch launch = WorkerLaunch::standard;
+    std::string contract_stamp{};
+    std::uint32_t input_size = 0, output_size = 0, adapter_abi = 0;
+    WorkerArguments arguments{};
 };
 class DeploymentState;
 struct StagingStatus {
@@ -37,20 +41,21 @@ struct StagingStatus {
 };
 struct PreparedCandidate {
     std::unique_ptr<WorkerProcess> worker;
-    Estimate last_replayed;
+    ServiceEstimate last_replayed;
     StoredArtifact artifact;
+    PositionResidualMonitor replay_monitor;
 };
 // All file IO, startup, replay exchanges, and cancellation cleanup run off the broker.
 // Only one candidate can be staging; the bounded backlog never drops input silently.
 class CandidateStager {
 public:
-    CandidateStager(std::string manifest, std::vector<Sample> history, Contract contract,
+    CandidateStager(std::string manifest, std::vector<ServiceSample> history, Contract contract,
                     WorkerLaunch launch = WorkerLaunch::standard,
                     unsigned generation = 0, const DeploymentState* state = nullptr);
     ~CandidateStager();
     CandidateStager(const CandidateStager&) = delete;
     CandidateStager& operator=(const CandidateStager&) = delete;
-    void enqueue(const Sample& sample);
+    void enqueue(const ServiceSample& sample);
     void cancel();
     StagingStatus status() const;
     PreparedCandidate take_if_ready(std::uint64_t through_sequence);
