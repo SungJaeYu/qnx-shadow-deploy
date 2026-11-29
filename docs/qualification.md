@@ -50,3 +50,5 @@ Replace `range` in the collector command with a case below. Normal settings are 
 A restart on a volatile mount exercises persistence across process lifetimes. Physical power-loss recovery, cable unplug, real sensor integration, and SDK-specific kernel SEND boundary tests have their own fixtures. Emulated QNX runs establish guest behavior. Pi runs with synthetic inputs show the on-target CPU, scheduler, and IPC path.
 
 Export the complete capture including workload, arguments, manifests, checksums, status files, producer journal, authority receipts and available telemetry. Keep raw files in ignored artifacts. The analyzer verifies an independent typed payload oracle and distinguishes produced, accepted, selected, written, received, missing and late records. JSON null denotes unavailable information. Latencies use nearest rank ceil(p*N) over matched samples for each metric. Observed maxima apply to the recorded conditions.
+
+See the [campaign measurements and evidence format](evidence/application-qualification-2026-11-29.md).
