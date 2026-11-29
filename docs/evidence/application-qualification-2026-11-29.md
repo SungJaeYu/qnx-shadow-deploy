@@ -60,6 +60,18 @@ The [macOS aggregate](application-qualification-macos.tsv) includes per-run deci
 
 No observed receipt in this matrix arrived after its advertised deadline. The six 20/10 runs failed the independent full-workload check because the broker rejected input at the 7.5 ms IPC age cutoff.
 
+#### macOS repeat from clean integrated tree 9c439ba
+
+The [integrated macOS aggregate](application-qualification-macos-9c439ba.tsv) covers seven stock temperature captures from a separate clean Debug build at `9c439ba8c9835a42c4890b7fd4b6f8096cbff6d7`, which includes the PR43 readiness change. It used the same MacBookPro17,1, macOS 26.6.2 (25G83), APFS and POSIX pipes, with the default scheduler and no pinned affinity. Idle and loaded captures alternated. The loaded collector added one runnable shell loop. Concurrent host activity was permitted, and QEMU was stopped. The kit's `SHA256SUMS` digest is `af5dc8006383df98334cdd61be2cfb1e53d05fbef3ffe95376ce65583ef69ceb`. The 66,236-byte capture archive `macos-9c439ba-cadence.tgz` matched SHA-256 `946bcb783173d45820d820cfc72ceed9a61658a4d76863c6ac2a4fd1f6c17236`. [Exact integrated source](https://github.com/SungJaeYu/qnx-shadow-deploy/commit/9c439ba8c9835a42c4890b7fd4b6f8096cbff6d7), [merged PR43](https://github.com/SungJaeYu/qnx-shadow-deploy/pull/43).
+
+| Period / deadline / IPC (ms) | Case | Independent receipts / scheduled | Observed disposition |
+| --- | --- | ---: | --- |
+| 50 / 30 / 22.5 | Temperature | 65/65 | Temperature v2 committed. |
+| 20 / 10 / 7.5 | Idle temperature | 14/100, 5/100, 2/100 | Each trial stopped on `application_input_stale`. |
+| 20 / 10 / 7.5 | Loaded temperature | 17/100, 10/100, 2/100 | Each trial stopped on `application_input_stale`. |
+
+All 115 observed independent receipts arrived within their advertised deadlines. The nominal run's acquisition-to-receipt p50 / p95 / p99 / max was 0.587 / 11.382 / 14.571 / 14.571 ms. The TSV includes decision, accepted write-return and independent receipt percentiles and coverage for each capture. The six 20/10 trials failed the full workload check. These runs establish the stop reason and surviving output counts. They leave the cause of stale input unresolved. The separate #39 80/60 diagnostics use a different profile. [Scalar intake timing investigation](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/39).
+
 ### QNX x86-64 QEMU
 
 QNX 8.0.0 x86-64 ran in a QEMU 11.1.3 TCG snapshot with two vCPUs, 1 GiB of guest RAM, a QNX6 data volume and standard launch. The [QEMU aggregate](application-qualification-qemu.tsv) contains 38 unique captures across 39 phases. Fourteen earlier exports duplicated captures in the base archive and are counted once. Across all captures, eight scenarios passed with complete timing, ten failed without an observed overrun in surviving timing records, and twenty failed with incomplete timing. All 1,174 receipts had a matched acquisition timestamp. The observed maxima were 22.698 ms to decision, 24.636 ms to accepted write return, and 24.493 ms to independent receipt. The receipt maximum came from the 30 ms saturation case. Among the 35 live phases with a terminal summary, eight recorded one initial unoccupied slot and one recorded one skipped nominal slot.
