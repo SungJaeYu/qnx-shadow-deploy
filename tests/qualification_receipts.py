@@ -21,7 +21,8 @@ def jsonl(path, rows):
 def fixture(directory, case, omit_phases=(), tamper_receipt=False, late=False, interrupted=False,
             skip_counts=None, has_summary=True, control_args=(1, 2), event_generation=1,
             delay_reason="deadline_exceeded", delay_event="candidate_rejected",
-            committed_status=0, rejected_late=False, rejected_end_missing=False):
+            committed_status=0, rejected_late=False, rejected_end_missing=False,
+            startup_drop_only=False, nonbaseline_delay=False):
     live = directory / "live"
     live.mkdir(parents=True)
     reader_loss = case == "reader-loss"
@@ -53,7 +54,7 @@ def fixture(directory, case, omit_phases=(), tamper_receipt=False, late=False, i
         offset = (seq - 1) * PERIOD
         stamp = ORIGIN + offset
         delivered = seq <= received
-        generation = int(seq == 2 and not reader_loss and case != "delay")
+        generation = int(seq == 2 and not reader_loss and (case != "delay" or nonbaseline_delay))
         artifact = {"label": "range-v2" if generation else "baseline", "generation": generation,
                     "object": "generation-1" if generation else "baseline"}
         acquisitions.append(f"{seq} {seq} {stamp} {stamp} 1\n")
@@ -98,6 +99,13 @@ def fixture(directory, case, omit_phases=(), tamper_receipt=False, late=False, i
     jsonl(live / "broker.stderr", phases)
     (live / "authority.receipts").write_text("".join(receipts))
     (live / "producer.log").write_text("".join(acquisitions))
+    if startup_drop_only:
+        for path in ("telemetry.jsonl", "authority.receipts", "producer.log"):
+            (live / path).write_text("")
+        (live / "broker.stderr").write_text("shadow-demo: telemetry_records_dropped=2\n")
+        (live / "broker.status").write_text("5\n")
+        (live / "v2.result").unlink(missing_ok=True)
+        (live / "v2.status").unlink(missing_ok=True)
 
 
 def run(root, name, code, timing, case="range", **changes):
@@ -123,6 +131,16 @@ with tempfile.TemporaryDirectory() as temp:
                    "no_overrun_observed" if has_summary else "incomplete", has_summary=has_summary)["live"]
         assert live["initial_unoccupied_slots"] is None and live["skipped_nominal_slots"] is None
     run(root, "delay-live", 0, "no_overrun_observed", case="delay")
+    startup = run(root, "delay-no-receipts", 1, "incomplete", case="delay", startup_drop_only=True)
+    assert "no independently verified authority identity" in startup["issues"]
+    assert "nonbaseline authority observed in rejection case" not in startup["issues"]
+    leakage = run(root, "delay-nonbaseline-authority", 1, "no_overrun_observed",
+                  case="delay", nonbaseline_delay=True)
+    assert "nonbaseline authority observed in rejection case" in leakage["issues"]
+    startup_saturation = run(root, "saturation-startup-drop", 1, "incomplete",
+                             case="saturation", startup_drop_only=True)
+    assert startup_saturation["fault_activation_unproven"]
+    assert startup_saturation["live"]["telemetry_records_dropped"] == 2
     run(root, "delay-replay", 0, "no_overrun_observed", case="delay",
         delay_reason="replay_deadline_exceeded", delay_event="preparation_failed")
     for name, arguments in (("wrong-generation", (2, 2)), ("wrong-status", (1, 3))):
