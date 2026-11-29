@@ -38,3 +38,5 @@ python3 axis-kit/host/comparison_report.py axis-capture --fields axis-kit/host/m
 ```
 
 The final command returns 1 for a verified candidate rejection. Source frame 1019 is replay sequence 20. The initial replay and scheduling can affect the first eligibility sequence on a different machine.
+
+The hosted macOS 15 runner stopped a separate functional fixture on stale input. With the original recorded timestamps, the producer measured a 151.368 ms late wake on one scalar input, above the configured 45 ms IPC freshness cutoff. The motion profile also saw a stale acquisition. The macOS functional fixtures use a 500 ms source interval and 475 ms deadline to exercise worker semantics on that runner. A separate regression uses the original 100/65 ms motion timing, feeds an explicitly stale acquisition and requires zero authoritative outputs. The shipped profile and the two measured Linux input streams retain their original timing. [Hosted failure log](https://github.com/SungJaeYu/qnx-shadow-deploy/actions/runs/46319333496/job/141523545881)
