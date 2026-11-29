@@ -1,6 +1,6 @@
 # Application qualification campaign
 
-The campaign covers the end-to-end application update path on macOS, QNX x86-64 under QEMU, and a physical Raspberry Pi 4. This interim report contains the host, QEMU campaign and recovery repeats, and initial Pi range results. All inputs are synthetic. The physical runs exercise the AArch64 processor, QNX scheduler, native IPC and independent output path with an actuator-free receiver. QEMU exercises native QNX software in a virtual machine. Report timing separately by platform and run.
+The campaign covers the end-to-end application update path on macOS, QNX x86-64 under QEMU, and a physical Raspberry Pi 4. This interim report contains the host, QEMU campaign and recovery repeats, and Pi range and startup results. All inputs are synthetic. The physical runs exercise the AArch64 processor, QNX scheduler, native IPC and independent output path with an actuator-free receiver. QEMU exercises native QNX software in a virtual machine. Report timing separately by platform and run.
 
 ## Runtime and reproduction
 
@@ -155,7 +155,21 @@ All 515 accepted inputs produced consecutive independent receipts with the corre
 
 The original candidate and delay recipes staged after sample 12 with a manifest requiring 16 replay samples. Both preparations failed with `insufficient_replay_history` after sample 13, and sample 14 recorded the rejection. The incumbent owned all 65 receipts in each run. No candidate IPC delay ran. In the other five cases the default scenario used the built-in candidate for samples 6–9 and returned to baseline at sample 10 with `worker_disconnected`. The malformed case passed its expected fault boundary, while the generic whole-workload verifier failed because processing halted before all 40 planned inputs.
 
-Temperature, structured interlock, durable rolling, recovery and live external I/O remain separate from this fallback range matrix. Additional clean Pi runs are pending consolidation.
+Temperature, structured interlock, durable rolling, recovery and live external I/O remain separate from this fallback range matrix.
+
+#### Pi 4 stock startup attempts from clean tree 5971191
+
+The [stock Pi startup aggregate](application-qualification-pi4-stock-5971191.tsv) records 20 attempts on the physical 2 GB Raspberry Pi 4B running QNX 8.0.0 AArch64 with an AF_UNIX deployment-control socket, native QNX worker IPC using `MsgSend`, synthetic inputs and an independent on-target receiver configured. The captures do not establish a sample exchange over worker IPC. The AArch64 kit was built at `5971191fef3bd7e5f2912309954b0d03dadde93e`. The kit archive matched SHA-256 `7604189e5095d253701b8189664a4207a732eb1da8a54b7e680e24a2f7a25591`, and the `shadow-demo` ELF matched `98b0bd33248d49b357e0ca93e0ca67c70d250a1292e54db16cd0eda41555096e`. Per-case executable checksums and kit manifests matched the verified kit. The UART export `issue5-q30native-5971191.tar.gz` was 51,431 bytes, with matching target and host POSIX checksum `2565470248` and SHA-256 `3173a8b59f5ebad9c8efe2a9ad2b8ed3b6f012f0ae582c2fbda9042f629d2b11`. The reviewed summaries used analyzer `80e6b85da24c0763b46c953cbccdc76fe88b86fb`.
+
+| Attempts | Cases | Broker first-input diagnostic |
+| ---: | --- | --- |
+| 5 | Range, malformed, delay, reader loss, saturation | `live_range_missing` |
+| 6 | Temperature, interlock, rolling, crash-restart, rollback, incompatible | `application_input_timeout` |
+| 9 | Idle 20/10, loaded 20/10, loaded 50/30 (three each) | `application_input_timeout` |
+
+All 20 attempts had empty producer journals and telemetry streams, with no recorded sample, independent receipt, commit or restart. Broker acceptance, selection and accepted-write totals are unavailable because no terminal summary was captured. Each broker emitted a separate stderr diagnostic reporting two telemetry drops. These startup drops do not establish that the planned saturation fault ran. Later inspection found that `dd` was absent from the collector shell’s `PATH`, while the Toybox applet could read one byte when called by its full path. The collector invokes `dd` before signaling the producer to start. Empty receipt streams also leave authority identity unverified. Broker status 5 was captured for 19 attempts. The saturation attempt has no captured broker status. The table reports stop reasons from stderr. The aggregate derives its input outcome and IPC budget fields from structured records, which are unavailable here.
+
+Every attempt returned analyzer exit 1 with scenario fail and timing incomplete. No acquisition-to-decision, write-return or receipt distribution is available, and none of the intended deployment or fault transitions was exercised. This archive is retained separately from the earlier seven range captures and any subsequent collector repeats. [Pi qualification issue](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/5).
 
 ## Earlier evidence and open limits
 

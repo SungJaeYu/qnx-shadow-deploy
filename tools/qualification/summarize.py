@@ -326,14 +326,19 @@ def main():
                 and (event["event"], reason) in terminal_evidence
                 for event in live["deployments"] + live["transitions"]
             )
-        if set(ids.values()) != {("baseline", 0)}:
-            issues.append("rejected candidate acquired authority")
+        if not ids:
+            issues.append("no independently verified authority identity")
+        elif set(ids.values()) != {("baseline", 0)}:
+            issues.append("nonbaseline authority observed in rejection case")
     elif scenario == "reader-loss":
         needs_activation = live["output_delivery_error"] != "output_reader_disconnected"
     elif scenario == "malformed":
         needs_activation = not live["input_error_observed"]
     elif scenario == "saturation":
-        needs_activation = not (live["telemetry_records_dropped"] or 0)
+        active_workload = live["producer_written"] and (
+            live["received"] or live["broker_accepted"] or live["visible_samples"] or live["phase_records"]
+        )
+        needs_activation = not (live["telemetry_records_dropped"] and active_workload)
     else:
         if control.get("v2", {}).get("outcome") != "committed" or (f"{profile}-v2", 1) not in ids.values():
             issues.append("first candidate did not commit")

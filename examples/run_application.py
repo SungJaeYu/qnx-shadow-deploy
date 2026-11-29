@@ -64,6 +64,7 @@ def run(build, profile, directory, manifest=None, durable=None, initialize=False
         for reader in readers:
             reader.start()
         producer = None
+        producer_status = None
         failed = False
         try:
             assert progress.get(timeout=4) == "meta"
@@ -98,19 +99,33 @@ def run(build, profile, directory, manifest=None, durable=None, initialize=False
             if input_write is not None:
                 os.close(input_write)
             try:
-                if producer is not None and producer.poll() is None:
-                    producer.kill()
-                    producer.wait(timeout=2)
+                if producer is not None:
+                    if producer_status is None:
+                        producer_status = producer.poll()
+                    if producer_status is None:
+                        producer.kill()
+                        producer.wait(timeout=2)
             except (OSError, subprocess.TimeoutExpired) as error:
                 if not failed:
                     raise
                 print(f"Producer cleanup failed: {error}", file=sys.stderr)
             finally:
-                if service.poll() is None:
+                broker_status = service.poll()
+                if broker_status is None:
                     service.kill()
                     service.wait(timeout=4)
                 for reader in readers:
                     reader.join(timeout=4)
+                if failed:
+                    last = next((row for row in reversed(telemetry) if row.get("type") == "sample"), {})
+                    terminal = next((row for row in reversed(telemetry) if row.get("type") == "summary"), {})
+                    print(
+                        f"Application example failed: producer exit={producer_status}, "
+                        f"broker exit before cleanup={broker_status}, receipts={len(receipts)}, "
+                        f"last sequence={last.get('sequence')}, reason={last.get('reason')}, "
+                        f"phase={terminal.get('phase')}, input_error={terminal.get('input_error')}, "
+                        f"output_error={terminal.get('output_delivery_error')}", file=sys.stderr
+                    )
 
     if recording:
         recording.write_text("".join(json.dumps(row) + "\n" for row in telemetry))
