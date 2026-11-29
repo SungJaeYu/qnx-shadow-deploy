@@ -898,7 +898,21 @@ int main(int argc, char** argv) {
         unsigned worker_retirement_samples = 0;
         std::uint64_t max_worker_retirement_ns = 0;
         for (unsigned i = 1; i <= samples && !interrupted; ++i) {
+#ifdef __APPLE__
+            auto now = monotonic_ns();
+            while (application_input && now < next_release && !interrupted) {
+                // Readiness is a timer hint. Consume and classify input only after release.
+                pollfd input{application_fd, POLLIN, 0};
+                const auto timeout_ms = static_cast<int>((next_release - now + 999999) / 1000000);
+                const auto ready = ::poll(&input, 1, timeout_ms);
+                const auto poll_error = errno;
+                now = monotonic_ns();
+                if (ready >= 0 || poll_error != EINTR) break;
+            }
+            if (interrupted) break;
+#else
             const auto now = monotonic_ns();
+#endif
             if (now < next_release) std::this_thread::sleep_for(std::chrono::nanoseconds(next_release - now));
             if (interrupted) break;
             if (retiring.valid() && retiring.wait_for(std::chrono::nanoseconds::zero()) == std::future_status::ready)

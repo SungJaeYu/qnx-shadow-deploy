@@ -144,6 +144,11 @@ if(BUILD_TESTING)
     add_test(NAME application-contracts COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/application_contracts.py $<TARGET_FILE_DIR:shadow-demo>)
     set_tests_properties(application-contracts PROPERTIES TIMEOUT 90)
+    if(APPLE)
+      add_test(NAME macos-application-release COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/macos_application_release.py $<TARGET_FILE_DIR:shadow-demo>)
+      set_tests_properties(macos-application-release PROPERTIES TIMEOUT 15)
+    endif()
     add_test(NAME field-config COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/field_config.py $<TARGET_FILE_DIR:shadow-demo>)
     set_tests_properties(field-config PROPERTIES TIMEOUT 15)
