@@ -294,7 +294,7 @@ int main(int argc, char** argv) {
     for (;;) {
         shadow::Sample sample{};
         struct _msg_info info{};
-        const int rcvid = MsgReceive(hello.channel, &sample, sizeof(sample), &info);
+        const rcvid_t rcvid = MsgReceive(hello.channel, &sample, sizeof(sample), &info);
         if (rcvid == -1 && errno == EINTR) continue;
         if (rcvid < 0) return 1;
         if (rcvid == 0) continue;

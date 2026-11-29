@@ -44,7 +44,7 @@ int main(int argc, char** argv) {
         Sample sample{};
 #ifdef __QNXNTO__
         struct _msg_info info{};
-        const int receive_id = MsgReceive(hello.channel, &sample, sizeof(sample), &info);
+        const rcvid_t receive_id = MsgReceive(hello.channel, &sample, sizeof(sample), &info);
         if (receive_id == -1) { if (errno == EINTR) continue; return 1; }
         if (receive_id == 0) continue;
         if (info.msglen != static_cast<decltype(info.msglen)>(sizeof(sample)) ||
