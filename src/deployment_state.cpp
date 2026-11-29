@@ -12,6 +12,8 @@
 #include <stdexcept>
 #include <sys/stat.h>
 #ifdef __QNXNTO__
+#include "qnx6_mount_options.hpp"
+#include <array>
 #include <devctl.h>
 #include <sys/dcmd_blk.h>
 #include <sys/statvfs.h>
@@ -73,24 +75,14 @@ void sync_file(int fd) {
 
 #ifdef __QNXNTO__
 void require_qnx6_snapshot_options(int fd) {
-    char options[256]{};
-    if (devctl(fd, DCMD_FSYS_OPTIONS, options, sizeof(options), nullptr) != 0 ||
-        options[sizeof(options) - 1] != '\0')
+    std::array<char, 256> options;
+    options.fill('x');
+    const auto status = devctl(fd, DCMD_FSYS_OPTIONS, options.data(), options.size(), nullptr);
+    const auto result = detail::check_qnx6_mount_options(status, {options.data(), options.size()});
+    if (result == detail::Qnx6MountOptions::unavailable)
         fail("state_qnx6_mount_options_unavailable");
-    // QNX reports the mount arguments. Missing keys use the QNX6 defaults.
-    constexpr std::string_view delimiters = ", \t\r\n";
-    std::string_view remaining(options);
-    while (!remaining.empty()) {
-        const auto start = remaining.find_first_not_of(delimiters);
-        if (start == std::string_view::npos) break;
-        remaining.remove_prefix(start);
-        const auto end = remaining.find_first_of(delimiters);
-        const auto option = remaining.substr(0, end);
-        if ((option.compare(0, 5, "sync=") == 0 && option != "sync=mandatory") ||
-            (option.compare(0, 12, "hold-eagain=") == 0 && option != "hold-eagain=0"))
-            fail("state_qnx6_unsafe_mount_options");
-        remaining.remove_prefix(option.size());
-    }
+    if (result == detail::Qnx6MountOptions::unsafe)
+        fail("state_qnx6_unsafe_mount_options");
 }
 #endif
 
