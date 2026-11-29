@@ -63,45 +63,54 @@ def run(build, profile, directory, manifest=None, durable=None, initialize=False
         ]
         for reader in readers:
             reader.start()
+        producer = None
+        failed = False
         try:
             assert progress.get(timeout=4) == "meta"
-            with subprocess.Popen(
+            producer = subprocess.Popen(
                 [str(build / "shadow-example-producer"), profile, str(input_write), str(count), str(period_ms)],
                 pass_fds=(input_write,),
-            ) as producer:
-                os.close(input_write)
-                input_write = None
-                result = None
-                if manifest:
-                    try:
-                        assert progress.get(timeout=4) == "sample"
-                    except queue.Empty as error:
-                        status = service.poll()
-                        diagnostic = service.stderr.read() if status is not None else ""
-                        raise RuntimeError(f"broker stopped before replay history: {status} {diagnostic}") from error
-                    control = subprocess.run(
-                        [str(build / "shadowctl"), "--socket", str(endpoint), "deploy", str(manifest),
-                         "--wait", "--timeout-ms", "4000"], capture_output=True, text=True, timeout=5,
-                    )
-                    assert control.returncode == expected_status, (control.returncode, control.stdout, control.stderr)
-                    result = json.loads(control.stdout)
+            )
+            os.close(input_write)
+            input_write = None
+            result = None
+            if manifest:
                 try:
-                    producer_status = producer.wait(timeout=producer_timeout)
-                except subprocess.TimeoutExpired:
-                    producer.kill()
-                    producer.wait(timeout=2)
-                    raise
-                assert producer_status == 0
+                    assert progress.get(timeout=4) == "sample"
+                except queue.Empty as error:
+                    status = service.poll()
+                    diagnostic = service.stderr.read() if status is not None else ""
+                    raise RuntimeError(f"broker stopped before replay history: {status} {diagnostic}") from error
+                control = subprocess.run(
+                    [str(build / "shadowctl"), "--socket", str(endpoint), "deploy", str(manifest),
+                     "--wait", "--timeout-ms", "4000"], capture_output=True, text=True, timeout=5,
+                )
+                assert control.returncode == expected_status, (control.returncode, control.stdout, control.stderr)
+                result = json.loads(control.stdout)
+            producer_status = producer.wait(timeout=producer_timeout)
+            assert producer_status == 0
             status = service.wait(timeout=5)
             assert status == (3 if failure_sample else 0), (status, service.stderr.read())
+        except BaseException:
+            failed = True
+            raise
         finally:
             if input_write is not None:
                 os.close(input_write)
-            if service.poll() is None:
-                service.kill()
-                service.wait(timeout=4)
-            for reader in readers:
-                reader.join(timeout=4)
+            try:
+                if producer is not None and producer.poll() is None:
+                    producer.kill()
+                    producer.wait(timeout=2)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                if not failed:
+                    raise
+                print(f"Producer cleanup failed: {error}", file=sys.stderr)
+            finally:
+                if service.poll() is None:
+                    service.kill()
+                    service.wait(timeout=4)
+                for reader in readers:
+                    reader.join(timeout=4)
 
     if recording:
         recording.write_text("".join(json.dumps(row) + "\n" for row in telemetry))
