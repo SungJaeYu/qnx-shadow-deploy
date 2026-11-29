@@ -374,6 +374,7 @@ def main():
 
     timing_incomplete = any(
         run and (not run["received"] or run["phase_records_expected"] != run["phase_records"] or
+                 run["rejected_write_return_matched"] != len(run["rejected_write_sequences"]) or
                  any(metric["expected"] is None or metric["matched"] != metric["expected"] for metric in
                      (run["acquired_to_decision"], run["acquired_to_accepted_write_return"],
                       run["acquired_to_independent_receipt"])))

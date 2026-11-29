@@ -21,7 +21,7 @@ def jsonl(path, rows):
 def fixture(directory, case, omit_phases=(), tamper_receipt=False, late=False, interrupted=False,
             skip_counts=None, has_summary=True, control_args=(1, 2), event_generation=1,
             delay_reason="deadline_exceeded", delay_event="candidate_rejected",
-            committed_status=0, rejected_late=False):
+            committed_status=0, rejected_late=False, rejected_end_missing=False):
     live = directory / "live"
     live.mkdir(parents=True)
     reader_loss = case == "reader-loss"
@@ -70,9 +70,15 @@ def fixture(directory, case, omit_phases=(), tamper_receipt=False, late=False, i
                 rows[-1].update(event=delay_event, reason=delay_reason, generation=event_generation,
                                 candidate_pid=12, baseline_pid=11)
         if seq not in omit_phases:
+            write_end = stamp + 210
+            if not delivered:
+                if rejected_end_missing:
+                    write_end = None
+                elif rejected_late:
+                    write_end = stamp + DEADLINE + 1
             phases.append({"type": "phase_timing", "sequence": seq, "acquired_ns": stamp,
                            "selected_ns": stamp + 100, "authority_write_start_ns": stamp + 200,
-                           "authority_write_end_ns": stamp + (DEADLINE + 1 if rejected_late and not delivered else 210),
+                           "authority_write_end_ns": write_end,
                            "authority_write_outcome": "accepted" if delivered else "rejected"})
         if delivered:
             output = {"type": "authoritative_output", "schema": 1, "sequence": seq,
@@ -142,6 +148,11 @@ with tempfile.TemporaryDirectory() as temp:
     assert late_rejected["live"]["write_return_overruns"] == 0
     assert late_rejected["live"]["rejected_write_return_overruns"] == 1
     reports["late-rejected-write"] = late_rejected
+    missing_rejected = run(root, "missing-rejected-write", 77, "incomplete", case="reader-loss",
+                           rejected_end_missing=True)
+    assert missing_rejected["scenario_status"] == "pass"
+    assert missing_rejected["live"]["rejected_write_return_matched"] == 0
+    reports["missing-rejected-write"] = missing_rejected
     # Old analyzers may lack counters even with timing coverage.
     older = json.loads(json.dumps(complete_report))
     del older["live"]["decision_overruns"]
@@ -167,3 +178,4 @@ with tempfile.TemporaryDirectory() as temp:
     assert table["no-phase"]["decision_overruns"] == "0" and table["no-phase"]["write_return_overruns"] == ""
     assert table["old"]["decision_overruns"] == table["old"]["write_return_overruns"] == ""
     assert table["late-rejected-write"]["rejected_write_return_overruns"] == "1"
+    assert table["missing-rejected-write"]["rejected_write_return_overruns"] == ""
