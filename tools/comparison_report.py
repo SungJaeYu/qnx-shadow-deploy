@@ -37,6 +37,17 @@ def compare(rows, receipts, *, receipts_available=True):
     deadline_ns = rows[0]["deadline_ms"] * 1_000_000
     max_decision_ms = max((s["decision_latency_ms"] for s in samples if "decision_latency_ms" in s), default=None)
     max_receipt_ns = max((stamp - record["deadline_ns"] + deadline_ns for stamp, record in receipts), default=None)
+    failure = first_comparison_failure(samples, by_sequence, received, rows[0], summary, delivery, receipts_available)
+    if (failure and failure["event"] == "candidate_rejected" and failure["artifact"] is None
+            and failure["generation"] is not None):
+        # Preparation can reject before the candidate identity reaches sample telemetry.
+        label = next((row["artifact"] for row in rows
+                      if row.get("type") == "deployment" and row.get("event") == "preparation_failed"
+                      and row.get("generation") == failure["generation"] and row.get("reason") == failure["reason"]
+                      and row.get("after_sequence") == failure["sequence"] - 1
+                      and isinstance(row.get("artifact"), str) and row["artifact"]), None)
+        if label:
+            failure["artifact"] = {"label": label, "generation": failure["generation"]}
     result = {
         "schema": 1, "verdict": candidate if complete else "incomplete",
         "broker_verdict": candidate, "incumbent": incumbent, "backend": rows[0].get("backend"),
@@ -58,8 +69,7 @@ def compare(rows, receipts, *, receipts_available=True):
         "independent_missing_receipts": delivery["missing_receipts"] if receipts_available else None,
         "missing_outputs": (delivery["acquired_inputs_without_receipt"] if rows[0].get("run_until_stopped")
                             else delivery["requested_outputs_without_receipt"]) if receipts_available else None,
-        "first_failure": first_comparison_failure(samples, by_sequence, received, rows[0], summary,
-                                                  delivery, receipts_available),
+        "first_failure": failure,
     }
     return result
 

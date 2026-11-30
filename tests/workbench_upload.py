@@ -104,6 +104,7 @@ def exercise_upload(server, tmp, request, session):
     sample = dict(report["first_failure"], type="sample", phase="rejected")
     for case, verdict, reason in (("clean", "eligible", None),
                                   ("residual", "rejected", "measurement residual exceeded"),
+                                  ("model-replay", "rejected", "replay application output rejected"),
                                   ("missing", "incomplete", "receiver receipt missing"),
                                   ("unavailable", "incomplete", "receipt evidence unavailable")):
         directory = Path(tmp) / case
@@ -119,6 +120,8 @@ def exercise_upload(server, tmp, request, session):
             body = script("return document.querySelector('#decision-summary').textContent")
             location = "unavailable" if first["sequence"] is None else first["sequence"]
             assert f"Sequence {location}" in body and reason in body
+            if first.get("artifact"):
+                assert first["artifact"]["label"] in body
             detail = script("return document.querySelector('#sample-detail').textContent")
             assert all(line in detail for line in first["details"])
         assert script("return document.documentElement.scrollWidth <= innerWidth")

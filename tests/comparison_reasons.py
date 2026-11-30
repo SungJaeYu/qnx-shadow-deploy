@@ -12,6 +12,7 @@ DEADLINE_NS = 30_000_000
 ORIGIN_NS = 8_000_000_000_000_000
 INCUMBENT = {"label": "baseline", "generation": 0, "object": "baseline"}
 CANDIDATE = {"label": "candidate-v2", "generation": 1, "object": "candidate-v2"}
+MODEL_DIGEST = "a" * 64
 
 
 def capture(directory, case):
@@ -19,8 +20,9 @@ def capture(directory, case):
     planned = 6
     acquired = {"stale": 3, "incumbent-residual": 4}.get(case, planned)
     interruption = case == "interrupted"
+    model_replay = case in ("model-replay", "unmatched-model-replay")
     verdict = ("insufficient_evidence" if case in ("warming", "partial") else
-               "rejected" if case in ("residual", "late-before-residual", "dropped", "timing") else
+               "rejected" if model_replay or case in ("residual", "late-before-residual", "dropped", "timing") else
                "incomplete" if case in ("stale", "broker-output", "interrupted", "incumbent-residual") else "eligible")
     metadata = {
         "type": "meta", "schema": 3, "backend": "synthetic-test-fixture", "application": "scalar-v1",
@@ -38,13 +40,20 @@ def capture(directory, case):
         event = "candidate_eligible" if verdict == "eligible" and seq == 5 else ""
         reason, check, baseline_check = ("qualification_passed" if event else ""), "ok", "ok"
         phase = "shadowing"
-        if verdict == "rejected" and case != "timing" and 2 <= seq <= 4:
+        if case in ("residual", "late-before-residual", "dropped") and 2 <= seq <= 4:
             candidate["value"] = 22.75
             if seq == 4:
                 check = reason = "measurement_residual_exceeded"
         if case == "timing" and seq == 4:
             candidate = {"latency_ms": 22.51}
             check = reason = "deadline_exceeded"
+        if model_replay:
+            candidate, check = None, "not_running"
+            if seq == 4:
+                reason = "replay_application_output_rejected"
+                rows.append({"type": "deployment", "event": "preparation_failed", "after_sequence": seq - 1,
+                             "generation": 1 if case == "model-replay" else 2, "reason": reason,
+                             "artifact": MODEL_DIGEST})
         if case in ("warming", "partial") and (case == "warming" or seq >= 3):
             candidate, check = None, "not_running"
         if reason and not event:
@@ -64,7 +73,7 @@ def capture(directory, case):
             "decision_latency_ms": 0.1, "publication_miss": False, "output_delivered": written,
             "output_delivery_error": reason if not written and selected else None, "source": "baseline" if written else "none",
             "output": baseline if selected else None, "output_artifact": INCUMBENT if selected else None,
-            "staged_artifact": CANDIDATE, "baseline_check": baseline_check,
+            "staged_artifact": None if model_replay else CANDIDATE, "baseline_check": baseline_check,
             "input": 22.0, "baseline": baseline, "candidate": candidate, "candidate_check": check,
             "generation": 1, "phase": phase, "event": event, "reason": reason,
         }
@@ -164,6 +173,15 @@ class ComparisonReasons(unittest.TestCase):
         unknown = self.report("unavailable", 2, "output_delivery", None, "receipt_evidence_unavailable")
         self.assertIsNone(unknown["independent_missing_receipts"])
         self.assertIsNone(unknown["late_receipts"])
+
+    def test_model_artifact_from_matching_preparation_failure(self):
+        report = self.report("model-replay", 1, "semantic", 4, "replay_application_output_rejected")
+        self.assertEqual(report["first_failure"]["artifact"], {"label": MODEL_DIGEST, "generation": 1})
+        self.assertIn(f"Artifact {MODEL_DIGEST}. Selected source baseline.", report["lines"])
+        self.assertIn("Rule measurement or threshold unavailable.", report["first_failure"]["details"])
+        self.assertEqual(report["incumbent_receipts"], 6)
+        unmatched = self.report("unmatched-model-replay", 1, "semantic", 4, "replay_application_output_rejected")
+        self.assertIsNone(unmatched["first_failure"]["artifact"])
 
 
 if __name__ == "__main__":
