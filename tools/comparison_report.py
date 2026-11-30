@@ -42,6 +42,7 @@ def compare(rows, receipts):
                                           any(k in s["candidate"] for k in ("payload_hex", "value", "position"))
                                           and s["candidate"].get("position", 0) is not None for s in samples),
         "skipped_nominal_slots": summary.get("skipped_nominal_slots"),
+        "interrupted": summary.get("interrupted"),
         "delivery_status": delivery["status"], "requested_outputs": delivery["requested_outputs"],
         "acquired_inputs": delivery["acquired_inputs"],
         "incumbent_receipts": delivery["received_outputs"], "late_receipts": delivery["late_receipts"],
@@ -107,6 +108,8 @@ def describe(report):
     ]
     if report.get("acquired_inputs") is not None:
         lines.append(f'Acquired {report["acquired_inputs"]} inputs. Planned: {report["requested_outputs"] if report["requested_outputs"] is not None else "open-ended"}.')
+    if report.get("interrupted"):
+        lines.append("Broker received a stop signal.")
     if report.get("field_rules_source") == "external_unverified":
         lines.append("Limits from an external dictionary. The recording does not confirm which limits were active.")
     if report["delivery_status"] != "pass":
