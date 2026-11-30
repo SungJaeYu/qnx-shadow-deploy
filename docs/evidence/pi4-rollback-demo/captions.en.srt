@@ -1,0 +1,43 @@
+1
+00:00:00,000 --> 00:00:06,000
+Recorded Raspberry Pi 4B run on QNX.
+The Workbench replays synthetic inputs.
+
+2
+00:00:06,000 --> 00:00:12,560
+The baseline publishes during qualification.
+Period 200 ms. Decision deadline 10 ms.
+
+3
+00:00:12,560 --> 00:00:17,560
+At sample 21 the candidate takes output authority.
+The baseline remains ready during probation.
+
+4
+00:00:17,560 --> 00:00:21,480
+The candidate publishes. The standby worker
+continues processing the same inputs.
+
+5
+00:00:21,480 --> 00:00:25,480
+At sample 41 the candidate disconnects.
+The baseline supplies that same sample.
+
+6
+00:00:25,480 --> 00:00:30,480
+The event log records promotion at sample 21
+and rollback at sample 41.
+
+7
+00:00:30,480 --> 00:00:33,600
+The baseline continues through sample 100.
+
+8
+00:00:33,600 --> 00:00:40,600
+An independent receiver on the Pi verified
+all 100 outputs on time with matching identities.
+
+9
+00:00:40,600 --> 00:00:47,600
+Replay the recording and verify the receipts
+using the repository link in the description.

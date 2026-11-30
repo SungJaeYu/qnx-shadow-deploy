@@ -46,3 +46,23 @@ temporary directory, set `NODE_PATH` to its `node_modules` path.
 ```sh
 node tools/render_pi4_rollback_demo.cjs docs/pi4-rollback-demo.mp4
 ```
+
+## YouTube upload materials
+
+Use the [47.6-second video](../../pi4-rollback-demo.mp4) and the [English subtitle track](captions.en.srt). The subtitles follow the exported video at 25 frames per second.
+
+**Title**
+
+QNX ShadowDeploy on Raspberry Pi 4B | Worker rollback at sample 41
+
+**Description**
+
+A Raspberry Pi 4B running native QNX IPC switches to a candidate at sample 21. When the candidate disconnects at sample 41, the broker selects the standby worker’s estimate for that same sample. A separate receiver on the Pi timestamps all 100 outputs and verifies their identities and deadlines.
+
+The Workbench replays a recorded physical Pi run using synthetic inputs at a 200 ms period and a 10 ms decision deadline. Playback is paced for readability.
+
+Run revision: 6474d5ac37184be57f47397c9bf540f253142050
+Recording, independent receipts, and verification commands:
+https://github.com/SungJaeYu/qnx-shadow-deploy/tree/3dba78248660c552e2a21cfcea2ed94070d71990/docs/evidence/pi4-rollback-demo
+Project:
+https://github.com/SungJaeYu/qnx-shadow-deploy
