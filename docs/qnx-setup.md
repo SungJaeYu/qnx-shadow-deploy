@@ -15,7 +15,7 @@ For an example of physical AArch64 qualification, see the [Raspberry Pi 4B proce
 
 The SDK's release notes do not support native macOS or ARM development hosts. QNX also publishes a macOS workflow that runs the Linux x86-64 host tools inside an emulated Docker container on Apple Silicon. That is the first cross-build route for this project on an M1 Mac; a supported x86-64 Ubuntu host remains the fallback. The blog workflow does not establish SDP 8.0.6 compatibility or successful target execution. A Docker container does not supply a QNX kernel.
 
-**Status: the existing image booted and native functional tests passed on 2026-11-23.** QNX Software Center installed the SDK and Linux x86-64 host tools on the development Mac. [Cross-build evidence](evidence/qnx-cross-build.json), [image evidence](evidence/qnx-image-build.json) and [native execution evidence](evidence/qnx-validation-2026-11-23/README.md) distinguish these stages. The [release audit](evidence/qnx-release-audit-2026-11-23/README.md) confirms package membership against the cached 8.0.6 definition and matches inspected guest components. Default-budget timing failures and supported-host installation reproduction remain open.
+**Status: the existing image booted and native functional tests passed on 2026-11-23.** QNX Software Center installed the SDK and Linux x86-64 host tools on the development Mac. [Cross-build evidence](evidence/qnx-cross-build.json), [image evidence](evidence/qnx-image-build.json) and [native execution evidence](evidence/qnx-validation-2026-11-23/README.md) distinguish these stages. The [release audit](evidence/qnx-release-audit-2026-11-23/README.md) confirms package membership against the cached 8.0.6 definition and matches inspected guest components. Default-budget timing failures are tracked separately. The [GCP reproduction](evidence/qnx-gcp-host-2026-11-30.md) records a fresh installation on x86-64 Ubuntu 24.04.5 after adding the full Desktop package to the Server image.
 
 ## Candidate admission profile for the QEMU guest
 
@@ -230,7 +230,7 @@ Capture the serial session on the Mac, for example with `script -q serial-origin
 
 - [x] Record package inventory, existing compiler metadata, guest OS version and exact QEMU configuration.
 - [x] Match all installed package versions to the cached 8.0.6 release definition and inspect guest provenance.
-- [ ] Reproduce installation with QSC 2.0.4+ on a supported x86-64 host and capture a fresh compiler transcript.
+- [x] Reproduce installation with QSC 2.0.4 on an x86-64 Ubuntu 24.04.5 host with the full Desktop package. The [installation and native validation record](evidence/qnx-gcp-host-2026-11-30.md) identifies the Server base image, fresh Conservative baseline, compiler transcript and guest results.
 - [x] Compile every target with warnings treated as errors.
 - [x] Run target policy/staging tests, all eleven functional scenarios and late artifact attachment.
 - [x] Exercise cancel/retry, replay failure and backlog overflow; record baseline PID continuity in live runs.

@@ -276,7 +276,18 @@ struct WorkerPhaseTiming {
     std::uint64_t retirement_start_ns = 0;
     std::uint64_t retirement_end_ns = 0;
 };
+struct ApplicationInputTiming {
+    std::uint64_t scheduled_release_ns = 0;
+    std::uint64_t receive_start_ns = 0;
+    std::uint64_t receive_deadline_ns = 0;
+    std::uint64_t frame_completed_ns = 0;
+    std::uint64_t admission_ns = 0;
+    std::uint64_t receive_return_ns = 0;
+    std::uint64_t acquired_ns = 0;
+    const char* error = nullptr;
+};
 struct PhaseTiming {
+    ApplicationInputTiming input;
     std::uint64_t acquired_ns = 0;
     std::uint64_t ipc_deadline_ns = 0;
     std::uint64_t selected_ns = 0;
@@ -290,6 +301,20 @@ void timestamp(const char* key, std::uint64_t ns) {
     std::clog << ",\"" << key << "\":";
     if (ns) std::clog << ns;
     else std::clog << "null";
+}
+void emit_application_input_timing(const ApplicationInputTiming& timing, unsigned sequence) {
+    std::clog << "{\"type\":\"application_input_timing\",\"sequence\":" << sequence;
+    timestamp("scheduled_release_ns", timing.scheduled_release_ns);
+    timestamp("receive_start_ns", timing.receive_start_ns);
+    timestamp("receive_deadline_ns", timing.receive_deadline_ns);
+    timestamp("frame_completed_ns", timing.frame_completed_ns);
+    timestamp("admission_ns", timing.admission_ns);
+    timestamp("receive_return_ns", timing.receive_return_ns);
+    timestamp("acquired_ns", timing.acquired_ns);
+    std::clog << ",\"error\":";
+    if (timing.error) std::clog << '"' << timing.error << '"';
+    else std::clog << "null";
+    std::clog << "}\n";
 }
 void worker_phase_timing(const WorkerPhaseTiming& timing) {
     const auto& exchange = timing.exchange;
@@ -591,8 +616,44 @@ int main(int argc, char** argv) {
         }
     }
     try {
+        if (argc == 2 && std::string_view(argv[1]) == "--trial-platform") {
+            std::cout << native_os() << '/' << native_architecture() << '\n';
+            return 0;
+        }
+        if (argc == 5 && std::string_view(argv[1]) == "--check-comparison-workers") {
+            const auto config = read_service_config(argv[2]);
+            const auto& app = config.contract.application;
+            if (config.deployment != DeploymentMode::observe || app.id.empty())
+                throw std::invalid_argument("worker preflight requires deployment=observe and an application contract");
+            const auto candidate = read_manifest(argv[4], app);
+            const auto check_worker = [&](const char* role, const std::string& executable, const WorkerArguments& arguments) {
+                try {
+                    const WorkerProcess worker(executable, "", 0, WorkerLaunch::standard, app.peer(), arguments);
+                } catch (const std::exception& error) {
+                    throw std::invalid_argument(std::string(role) + " worker preflight failed: " + executable +
+                        ": " + error.what() + ". Check the worker ABI, executable architecture and SDK runtime.");
+                }
+            };
+            check_worker("Incumbent", argv[3], config.worker_arguments);
+            check_worker("Candidate", candidate.executable, candidate.arguments);
+            return 0;
+        }
         if (argc == 4 && std::string_view(argv[1]) == "--inspect-trace")
             return replay_trace(argv[2], argv[3], nullptr);
+        if (argc == 4 && std::string_view(argv[1]) == "--inspect-candidate") {
+            const auto config = read_service_config(argv[2]);
+            const auto& app = config.contract.application;
+            if (config.deployment != DeploymentMode::observe || app.id.empty())
+                throw std::invalid_argument("candidate inspection requires deployment=observe and an application contract");
+            try {
+                std::cout << read_manifest(argv[3], app).replay_samples << '\n';
+            } catch (const std::runtime_error& error) {
+                const std::string reason = error.what();
+                const auto expected = reason == "manifest_contract_mismatch" ? " (expected contract=" + app.stamp() + ")" : "";
+                throw std::invalid_argument(std::string(argv[3]) + ": " + reason + expected);
+            }
+            return 0;
+        }
         if (argc == 5 && std::string_view(argv[1]) == "--replay-trace")
             return replay_trace(argv[2], argv[3], argv[4]);
 #if defined(__QNXNTO__) && defined(__x86_64__)
@@ -615,6 +676,8 @@ int main(int argc, char** argv) {
             if (option == "--help") {
                 std::cout << "Usage: shadow-demo [--worker PATH] [--scenario NAME] [--samples N | --until-stopped]\n"
                              "  --inspect-trace PROFILE CSV | --replay-trace PROFILE CSV READY_FILE\n"
+                             "  --inspect-candidate PROFILE MANIFEST\n"
+                             "  --trial-platform | --check-comparison-workers PROFILE INCUMBENT MANIFEST\n"
                              "  [--config PATH] (load service settings before CLI overrides)\n"
                              "  [--initialize-state] (durable mode, create a new state directory)\n"
                              "  [--period-ms N] [--deadline-ms N] [--qualify N] [--probation N]\n"
@@ -1035,12 +1098,27 @@ int main(int argc, char** argv) {
             }
             ServiceSample sample{};
             const auto ipc_budget_ns = contract.deadline_ns * 3 / 4;
+            auto* const phase = i <= phase_records.size() ? &phase_records[i - 1] : nullptr;
             if (external_input) {
                 const auto wait_ns = application_input && i == 1 ? std::uint64_t{1'000'000'000} :
                     contract.period_ns;
-                const auto wait_deadline = monotonic_ns() + wait_ns;
+                const auto receive_start = monotonic_ns();
+                const auto wait_deadline = receive_start + wait_ns;
+                auto* const input_timing = phase && application_input ? &phase->input : nullptr;
+                if (input_timing) {
+                    input_timing->scheduled_release_ns = next_release;
+                    input_timing->receive_start_ns = receive_start;
+                    input_timing->receive_deadline_ns = wait_deadline;
+                }
                 input_error = range_input ? range_input->receive(i, wait_deadline, ipc_budget_ns, sample) :
-                    application_input->receive(i, wait_deadline, ipc_budget_ns, sample);
+                    application_input->receive(i, wait_deadline, ipc_budget_ns, sample,
+                                               input_timing ? &input_timing->frame_completed_ns : nullptr,
+                                               input_timing ? &input_timing->admission_ns : nullptr);
+                if (input_timing) {
+                    input_timing->receive_return_ns = monotonic_ns();
+                    input_timing->acquired_ns = sample.acquired_ns;
+                    input_timing->error = input_error;
+                }
                 if (interrupted) { input_error = nullptr; break; }
                 if (input_error) {
                     supervisor.stop_output(input_error);
@@ -1073,7 +1151,6 @@ int main(int argc, char** argv) {
             const auto deadline = sample.acquired_ns + contract.deadline_ns;
             // Reserve a quarter of the decision budget for validation and selection.
             const auto ipc_deadline = sample.acquired_ns + ipc_budget_ns;
-            auto* const phase = i <= phase_records.size() ? &phase_records[i - 1] : nullptr;
             auto* const baseline_timing = phase ? &phase->baseline : nullptr;
             auto* const candidate_timing = phase ? &phase->candidate : nullptr;
             if (phase) {
@@ -1367,8 +1444,11 @@ int main(int argc, char** argv) {
         }
         if (telemetry.dropped) std::cerr << "shadow-demo: telemetry_records_dropped=" +
                                             std::to_string(telemetry.dropped) + "\n";
-        for (unsigned i = 0; i < phase_records.size() && i < continuity.acquired; ++i)
-            emit_phase_timing(phase_records[i], i + 1);
+        for (unsigned i = 0; i < phase_records.size(); ++i) {
+            const auto& phase = phase_records[i];
+            if (phase.input.receive_start_ns) emit_application_input_timing(phase.input, i + 1);
+            if (i < continuity.acquired) emit_phase_timing(phase, i + 1);
+        }
         if (phase_timing) std::clog.flush();
         if (delivery_error) return 4;
         if (input_error) {

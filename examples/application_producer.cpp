@@ -35,7 +35,9 @@ int main(int argc, char** argv) {
             std::string_view(marker, sizeof(marker)) != "ready\n" || close(ready) == -1) return 2;
     }
     std::signal(SIGPIPE, SIG_IGN);
+    const bool report_timing = std::getenv("SHADOW_APPLICATION_PRODUCER_TIMING") != nullptr;
     const auto origin = shadow::monotonic_ns();
+    auto wake_due_ns = origin;
     const char* write_error = profile == "interlock" ? "interlock input write" :
         profile == "temperature" ? "scalar input write" : "range input write";
     for (unsigned i = 1; i <= samples; ++i) {
@@ -47,6 +49,11 @@ int main(int argc, char** argv) {
         }
         const auto sequence = i == invalid_at ? i + 1 : i;
         const auto acquired_ns = shadow::monotonic_ns();
+        if (report_timing) {
+            std::fprintf(stderr, "application_producer_timing sequence=%u wake_due_ns=%llu wake_ns=%llu\n",
+                         sequence, static_cast<unsigned long long>(qualification ? planned_ns : wake_due_ns),
+                         static_cast<unsigned long long>(acquired_ns));
+        }
         bool written;
         if (profile == "interlock") {
             const unsigned pattern = journal ? ((i - 1) / 10) % 4 : (i >= 5 && i <= 13 ? 2 : i);
@@ -64,6 +71,12 @@ int main(int argc, char** argv) {
             written = size > 0 && static_cast<std::size_t>(size) < sizeof(line) && write(fd, line, size) == size;
         }
         const int write_errno = errno;
+        if (report_timing) {
+            const auto write_return_ns = shadow::monotonic_ns();
+            std::fprintf(stderr, "application_producer_timing sequence=%u write_return_ns=%llu written=%u write_errno=%d\n",
+                         sequence, static_cast<unsigned long long>(write_return_ns), written ? 1U : 0U,
+                         written ? 0 : write_errno);
+        }
         if (journal && (std::fprintf(journal, "%u %u %llu %llu %u\n", i, sequence,
                                     static_cast<unsigned long long>(planned_ns),
                                     static_cast<unsigned long long>(acquired_ns), written ? 1U : 0U) < 0 ||
@@ -73,7 +86,10 @@ int main(int argc, char** argv) {
             std::perror(write_error);
             return 1;
         }
-        if (!qualification && i < samples) std::this_thread::sleep_for(std::chrono::milliseconds(period_ms));
+        if (!qualification && i < samples) {
+            if (report_timing) wake_due_ns = shadow::monotonic_ns() + period_ms * 1'000'000ULL;
+            std::this_thread::sleep_for(std::chrono::milliseconds(period_ms));
+        }
     }
     return journal && std::fclose(journal) == EOF ? 2 : 0;
 }

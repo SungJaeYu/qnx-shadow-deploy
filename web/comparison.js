@@ -23,12 +23,14 @@ function comparisonHeader(title, origin, verdict, metrics) {
 
 function describeSample(sample) {
   const parts = [];
-  if (sample.staged_artifact?.label) parts.push(sample.staged_artifact.label);
+  const artifact = sample.artifact ?? sample.staged_artifact;
+  if (artifact?.label) parts.push(artifact.label);
   if (sample.generation != null) parts.push(`generation ${sample.generation}`);
   if (sample.source) parts.push(`selected output: ${sample.source}`);
   if (Number.isFinite(sample.decision_latency_ms)) parts.push(`decision: ${displayReading(sample.decision_latency_ms)} ms`);
   if (sample.recording_source_ns_text) parts.push(`source time: ${sample.recording_source_ns_text} ns`);
-  return `Sequence ${sample.sequence} · ${[sample.event, sample.reason].filter(Boolean).map(pretty).concat(parts).join(" · ")}`;
+  const location = sample.sequence == null ? "Sequence unavailable" : `Sequence ${sample.sequence}`;
+  return `${location} · ${[sample.category, sample.event, sample.reason].filter(Boolean).map(pretty).concat(parts).join(" · ")}`;
 }
 
 function showFields(sample, fields, source) {
@@ -60,24 +62,31 @@ function showComparisonReport(r) {
     $("decision-summary").textContent = r.error;
     return;
   }
-  if (!["pass", "fail", "inconclusive"].includes(r.delivery_status) || !Number.isInteger(r.incumbent_receipts) ||
+  const receiptCountValid = Number.isInteger(r.incumbent_receipts) ||
+    (r.receipt_evidence_available === false && r.incumbent_receipts === null && r.verdict === "incomplete");
+  if (!["pass", "fail", "inconclusive"].includes(r.delivery_status) || !receiptCountValid ||
       !Array.isArray(r.eligible_sequences) ||
       (["eligible", "rejected"].includes(r.verdict) && (r.delivery_status !== "pass" || r.broker_verdict !== r.verdict)))
     throw new Error("Invalid comparison or receipt evidence");
   const total = r.requested_outputs ?? r.acquired_inputs;
   comparisonHeader(r.contract || "Comparison report", `Comparison report · ${r.backend ?? "recorded run"}`, r.verdict, [
     ["Broker verdict", pretty(r.broker_verdict)], ["Independent delivery", r.delivery_status],
-    ["Incumbent receipts", `${r.incumbent_receipts} / ${available(total)}`],
+    ["Incumbent receipts", `${available(r.incumbent_receipts)} / ${available(total)}`],
+    ["Receiver receipt status", r.receiver_status], ["Broker writes without receipts", r.independent_missing_receipts],
     ["Late / missing receipts", `${available(r.late_receipts)} / ${available(r.missing_outputs)}`],
     ["Acquired / planned", `${available(r.acquired_inputs)} / ${available(r.requested_outputs)}`],
     ["Candidate observations", r.candidate_samples_observed], ["Decision deadline", `${r.decision_deadline_ms} ms`],
-    ["Eligible at sequence", r.eligible_sequences.join(", ") || "—"]
+    ["Eligible at sequence", r.eligible_sequences.join(", ") || "—"],
+    ["Maximum decision latency", r.max_decision_latency_ms == null ? null : `${displayReading(r.max_decision_latency_ms)} ms`],
+    ["Maximum acquisition to receipt", r.max_acquisition_to_receipt_ms == null ? null : `${displayReading(r.max_acquisition_to_receipt_ms)} ms`]
   ]);
   const failure = r.first_failure;
   $("decision-summary").textContent = failure ? `First failure · ${describeSample(failure)}` :
     (r.verdict === "eligible" ? "Candidate qualified in the recorded observation window." : "No candidate failure sample was recorded.");
-  if (r.error) $("sample-detail").textContent = r.error;
-  if (failure) showFields(failure, r.field_rules?.float64_le, r.field_rules_source);
+  const details = Array.isArray(failure?.details) ? failure.details : [];
+  $("sample-detail").textContent = [r.interrupted ? "Broker received a stop signal." : "", ...details, r.error].filter(Boolean).join(" ");
+  if (failure && (r.field_rules || failure.violations?.length))
+    showFields(failure, r.field_rules?.float64_le, r.field_rules_source);
 }
 
 function decodeNative(hex, size, rules) {

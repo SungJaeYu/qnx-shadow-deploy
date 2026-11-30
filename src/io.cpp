@@ -47,7 +47,8 @@ void nonblocking(int fd) {
     if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0)
         throw std::runtime_error("Unable to configure nonblocking pipe");
 }
-static IoResult transfer(int fd, void* data, std::size_t size, std::uint64_t deadline, bool writing) {
+static IoResult transfer(int fd, void* data, std::size_t size, std::uint64_t deadline, bool writing,
+                         std::uint64_t* transfer_completed_ns = nullptr) {
     auto* bytes = static_cast<unsigned char*>(data);
     std::size_t offset = 0;
     while (offset < size) {
@@ -66,10 +67,12 @@ static IoResult transfer(int fd, void* data, std::size_t size, std::uint64_t dea
         if (n <= 0) return IoResult::disconnected;
         offset += static_cast<std::size_t>(n);
     }
-    return monotonic_ns() > deadline ? IoResult::timeout : IoResult::ok;
+    const auto completed_ns = monotonic_ns();
+    if (transfer_completed_ns) *transfer_completed_ns = completed_ns;
+    return completed_ns > deadline ? IoResult::timeout : IoResult::ok;
 }
-IoResult read_until(int fd, void* data, std::size_t size, std::uint64_t deadline) {
-    return transfer(fd, data, size, deadline, false);
+IoResult read_until(int fd, void* data, std::size_t size, std::uint64_t deadline, std::uint64_t* transfer_completed_ns) {
+    return transfer(fd, data, size, deadline, false, transfer_completed_ns);
 }
 IoResult write_until(int fd, const void* data, std::size_t size, std::uint64_t deadline) {
     return transfer(fd, const_cast<void*>(data), size, deadline, true);
