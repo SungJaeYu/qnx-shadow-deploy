@@ -46,12 +46,13 @@ def run(build, profile, directory, manifest=None, durable=None, initialize=False
     count = failure_sample or (24 if manifest else 7)
     # The functional test profile uses a longer period than the public example.
     producer_timeout = max(5, (count - 1) * period_ms / 1000 + 3) if timing else 5
-    with subprocess.Popen(
+    with tempfile.TemporaryFile(mode="w+") as broker_log, tempfile.TemporaryFile(mode="w+") as producer_log, subprocess.Popen(
         [str(build / broker), "--worker", str(build / worker), "--config", str(config_path),
          "--control-socket", str(endpoint), "--application-fd", str(input_read),
          "--output-fd", str(output_write), "--samples", str(count), *timing_args,
-         *(["--initialize-state"] if initialize else [])],
-        pass_fds=(input_read, output_write), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+         *(["--initialize-state"] if initialize else []),
+         *(["--phase-timing"] if timing else [])],
+        pass_fds=(input_read, output_write), stdout=subprocess.PIPE, stderr=broker_log, text=True,
     ) as service:
         os.close(input_read)
         os.close(output_write)
@@ -70,7 +71,8 @@ def run(build, profile, directory, manifest=None, durable=None, initialize=False
             assert progress.get(timeout=4) == "meta"
             producer = subprocess.Popen(
                 [str(build / "shadow-example-producer"), profile, str(input_write), str(count), str(period_ms)],
-                pass_fds=(input_write,),
+                pass_fds=(input_write,), stderr=producer_log,
+                env=dict(os.environ, SHADOW_APPLICATION_PRODUCER_TIMING="1") if timing else None,
             )
             os.close(input_write)
             input_write = None
@@ -80,8 +82,7 @@ def run(build, profile, directory, manifest=None, durable=None, initialize=False
                     assert progress.get(timeout=4) == "sample"
                 except queue.Empty as error:
                     status = service.poll()
-                    diagnostic = service.stderr.read() if status is not None else ""
-                    raise RuntimeError(f"broker stopped before replay history: {status} {diagnostic}") from error
+                    raise RuntimeError(f"broker stopped before replay history: {status}") from error
                 control = subprocess.run(
                     [str(build / "shadowctl"), "--socket", str(endpoint), "deploy", str(manifest),
                      "--wait", "--timeout-ms", "4000"], capture_output=True, text=True, timeout=5,
@@ -91,7 +92,7 @@ def run(build, profile, directory, manifest=None, durable=None, initialize=False
             producer_status = producer.wait(timeout=producer_timeout)
             assert producer_status == 0
             status = service.wait(timeout=5)
-            assert status == (3 if failure_sample else 0), (status, service.stderr.read())
+            assert status == (3 if failure_sample else 0), status
         except BaseException:
             failed = True
             raise
@@ -126,6 +127,13 @@ def run(build, profile, directory, manifest=None, durable=None, initialize=False
                         f"phase={terminal.get('phase')}, input_error={terminal.get('input_error')}, "
                         f"output_error={terminal.get('output_delivery_error')}", file=sys.stderr
                     )
+                    producer_log.seek(0)
+                    for line in producer_log.readlines()[-4:]:
+                        print(line.rstrip(), file=sys.stderr)
+                    broker_log.seek(0)
+                    diagnostics = [line for line in broker_log if '"type":"phase_timing"' not in line]
+                    for line in diagnostics[-4:]:
+                        print(line.rstrip(), file=sys.stderr)
 
     if recording:
         recording.write_text("".join(json.dumps(row) + "\n" for row in telemetry))
