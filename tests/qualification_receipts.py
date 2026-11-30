@@ -78,7 +78,7 @@ def fixture(directory, case, omit_phases=(), tamper_receipt=False, late=False, i
                 elif rejected_late:
                     write_end = stamp + DEADLINE + 1
             phases.append({"type": "phase_timing", "sequence": seq, "acquired_ns": stamp,
-                           "selected_ns": stamp + 100, "authority_write_start_ns": stamp + 200,
+                           "selected_ns": stamp + 100, "authority_write_start_ns": stamp + (200 if delivered else 205),
                            "authority_write_end_ns": write_end,
                            "authority_write_outcome": "accepted" if delivered else "rejected"})
         if delivered:
@@ -122,6 +122,10 @@ with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
     complete_report = run(root, "complete", 0, "no_overrun_observed", skip_counts=(2, 7))
     complete = complete_report["live"]
+    for outcome, expected in (("attempted", None), ("accepted", 2)):
+        timing = complete[f"decision_to_{outcome}_write_start"]
+        assert timing == {"matched": 2, "expected": expected, "p50_ms": .0001,
+                          "p95_ms": .0001, "p99_ms": .0001, "max_ms": .0001}
     for name, code in (("commit-bad-exit", 6), ("commit-missing-exit", None)):
         mismatch = run(root, name, 1, "no_overrun_observed", committed_status=code)
         assert "v2 control outcome does not match its exit status" in mismatch["issues"]
@@ -159,9 +163,17 @@ with tempfile.TemporaryDirectory() as temp:
         reports[name] = report
         assert report["live"]["acquired_to_decision"]["matched"] == 2
         assert report["live"]["acquired_to_accepted_write_return"]["matched"] == 2 - len(excluded)
+        timing = report["live"]["decision_to_accepted_write_start"]
+        assert timing["matched"] == 2 - len(excluded) and timing["expected"] == 2
+        if len(excluded) == 2:
+            assert timing["p99_ms"] is timing["max_ms"] is None
     report = run(root, "reader-loss", 0, "no_overrun_observed", case="reader-loss")
     assert report["live"]["received"] == 20 and report["scenario_status"] == "pass"
     assert report["live"]["rejected_write_return_overruns"] == 0
+    attempted = report["live"]["decision_to_attempted_write_start"]
+    accepted = report["live"]["decision_to_accepted_write_start"]
+    assert attempted["matched"] == 21 and attempted["max_ms"] == .000105
+    assert accepted["matched"] == accepted["expected"] == 20 and accepted["max_ms"] == .0001
     late_rejected = run(root, "late-rejected-write", 1, "observed_overrun", case="reader-loss", rejected_late=True)
     assert late_rejected["live"]["write_return_overruns"] == 0
     assert late_rejected["live"]["rejected_write_return_overruns"] == 1

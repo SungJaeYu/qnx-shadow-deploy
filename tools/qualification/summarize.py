@@ -116,15 +116,24 @@ def analyze(run, profile, period, deadline, requested):
         issues.append("duplicate receipts")
     phase_by_sequence = {row["sequence"]: row for row in phases}
     selection_ns, write_ns, rejected_write_ns, selected_only = [], [], [], []
+    attempted_write_start_ns, accepted_write_start_ns = [], []
     telemetry_selection_count = 0
     for sequence, row in phase_by_sequence.items():
         acquired = row.get("acquired_ns")
         if sequence not in journal or journal[sequence][2] != acquired:
             issues.append(f"phase acquisition disagrees with producer at sequence {sequence}")
             continue
-        if row.get("selected_ns") is not None:
-            selection_ns.append(row["selected_ns"] - acquired)
-        if row.get("authority_write_outcome") in ("accepted", "accepted_late"):
+        selected = row.get("selected_ns")
+        if selected is not None:
+            selection_ns.append(selected - acquired)
+        write_start = row.get("authority_write_start_ns")
+        accepted_write = row.get("authority_write_outcome") in ("accepted", "accepted_late")
+        if (type(acquired) is int and type(selected) is int and type(write_start) is int
+                and acquired <= selected <= write_start):
+            attempted_write_start_ns.append(write_start - selected)
+            if accepted_write:
+                accepted_write_start_ns.append(write_start - selected)
+        if accepted_write:
             write_ns.append(row["authority_write_end_ns"] - acquired)
         else:
             if row.get("authority_write_outcome") == "rejected" and row.get("authority_write_end_ns") is not None:
@@ -232,6 +241,8 @@ def analyze(run, profile, period, deadline, requested):
         "receipt_check": receipt_check,
         "release_jitter": latency((acquired - planned for _, planned, acquired, _ in journal.values()), len(journal)),
         "acquired_to_decision": latency(selection_ns, accepted),
+        "decision_to_attempted_write_start": latency(attempted_write_start_ns),
+        "decision_to_accepted_write_start": latency(accepted_write_start_ns, write_accepted),
         "acquired_to_accepted_write_return": latency(write_ns, write_accepted),
         "acquired_to_independent_receipt": latency(receipt_ns, len(receipts)),
         "inter_receipt_gap": latency((right[0] - left[0] for left, right in zip(receipts, receipts[1:])),

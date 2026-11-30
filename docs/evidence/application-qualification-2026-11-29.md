@@ -201,6 +201,8 @@ terminal records. No command acknowledgment or post-failure process
 snapshot was available to confirm the shell's exit. The board remained
 powered to preserve RAM. This attempt collected no new performance samples.
 
+The [December 1 physical repeat](application-qualification-pi4-2026-12-01.md) completed the 20-case stock matrix after the collector prerequisites were restored.
+
 ## Earlier evidence and open limits
 
 The original `7be1db5084f6f352e634487748c6898546f94217` host captures are retained separately. At 50/30, an initial crash case stopped on stale input after 53 receipts; a failed saturation attempt retained 119 receipts and recorded 113 telemetry drops. The reviewed reruns captured 80 receipts before the injected kill, then 20 after restart, and 512/512 independent receipts while telemetry dropped by 503 records. The three idle and three loaded 20/10 runs each stopped on stale input after two to four receipts. Those are earlier-runtime measurements.
