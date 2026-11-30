@@ -1,8 +1,9 @@
 # QNX ShadowDeploy
 
-ShadowDeploy lets QNX engineers qualify a sensor-processing update alongside a running service. The broker gives the candidate the same inputs as the baseline and checks its outputs and response times before switching output authority at an input sequence boundary. It keeps the baseline available for fallback during probation. The default example uses a synthetic position stream. [Live range adapter contract and host example](docs/live-range-input.md).
+On a physical Raspberry Pi 4B, the candidate took output authority at sample 21 and disconnected during probation at sample 41. The standby worker supplied the output for that same sample. An independent receiver on the Pi verified 100/100 on-time outputs. This run used synthetic inputs at a 200 ms period and 10 ms decision deadline. [Watch the rollback](docs/pi4-rollback-demo.mp4) · [Replay and verify the recording](docs/evidence/pi4-rollback-demo/README.md)
 
-- [Physical Pi 4B rollback](docs/pi4-rollback-demo.mp4) replays a recorded QNX hardware run with synthetic inputs. At a 200 ms period and 10 ms deadline, the candidate takes authority at sample 21, the baseline takes over at sample 41, and a separate receiver verifies all 100 outputs arrived on time. [Replay files and verifier](docs/evidence/pi4-rollback-demo/README.md)
+ShadowDeploy gives two workers the same sensor inputs and checks their estimates and response times. Use observation mode to qualify a change with the incumbent publishing throughout. In a deployment, the broker can switch output authority at a sample boundary and fall back during probation.
+
 - [Same-broker lifecycle · 40 seconds](docs/qnx-lifecycle-demo.mp4) follows replay and qualification through promotion, crash, rollback, retry, and commit in one recorded QNX guest run.
 - [Failure-first demo · 44 seconds](docs/native-qnx-demo.mp4) shows deadline failure and other decisions from separate archived QNX guest runs.
 
@@ -10,11 +11,23 @@ ShadowDeploy lets QNX engineers qualify a sensor-processing update alongside a r
 
 ## Integrate your application
 
-Start with the [vehicle and mobile-robot field trial](docs/field-comparison.md). Build your own C++ filter, replay measured speed and angular-rate data, and see whether the candidate qualifies while the incumbent keeps every output. On a recorded drive the broker caught a reversed axis at sequence 20 and an independent host receiver still received 60/60 incumbent outputs on time. [Measured results](docs/evidence/field-comparison.md)
+Build and install the [vehicle and mobile-robot trial kit](docs/field-comparison.md#run-on-the-host). Wrap your C or C++ estimator in the worker’s `update` callback and pass its source as `MOTION_CANDIDATE_SOURCE` to CMake. The starter maps timestamped forward speed and body yaw rate with units and validity bits. Set `deployment=observe` in the service profile. A separate receiver timestamps the incumbent’s output.
 
-For a single measured quantity, start with the [copyable scalar replay project](docs/application-contracts.md#compare-a-recording-with-two-application-builds). It builds two stateful workers under an application-owned contract and compares them on a short CSV.
+On the host, run the installed example with a new capture directory:
 
-With the motion kit installed, `python3 motion-kit/host/compare.py motion.csv capture` runs the comparison and verifies receiver receipts. Open `capture/comparison.json` in the Workbench to inspect the verdict and the fields at the first failure. [Build and recording import commands](docs/field-comparison.md#run-on-the-host)
+```sh
+python3 motion-kit/host/compare.py motion-kit/share/shadowdeploy/ego_motion/reference.csv host-capture
+```
+
+On QNX, unpack the matching [target kit](docs/field-comparison.md) and run from its top-level directory. Use a writable filesystem that supports FIFOs:
+
+```sh
+sh bin/compare.sh /data/reference-capture
+```
+
+Copy the capture to the analysis host and run `python3 motion-kit/host/comparison_report.py reference-capture`. Open a JSON report in the Workbench to inspect the verdict. The QNX guest reference run qualified with 20/20 incumbent receipts. On the recorded car input, the reversed-axis candidate failed at sample 20 with a 0.680804 rad/s residual against a 0.35 rad/s limit. The incumbent kept authority, with 60/60 independent receipts. Edit the yaw-rate limit in `motion-fields.json` and rebuild to try a different rule. [Recorded field comparisons](docs/evidence/field-comparison.md)
+
+For a single measured quantity, start with the [copyable scalar replay project](docs/application-contracts.md#compare-a-recording-with-two-application-builds). The [independent developer trial](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/49) has a 30-minute target after SDK and QEMU setup. Measured onboarding time is pending.
 
 Use a settings file for scalar measurements such as temperature, or link a C or C++ adapter for structured messages such as a digital interlock. Both paths use the broker's replay, qualification, authority and rollback. [Application integration guide and runnable examples](docs/application-contracts.md)
 

@@ -77,7 +77,32 @@ cmake --build build-motion-qnx --parallel 2
 cmake --install build-motion-qnx --prefix "$PWD/motion-kit-qnx"
 ```
 
-Copy that kit and the prepared CSV to a target with the matching OS, architecture and runtime libraries. Run `sh motion-kit-qnx/bin/compare.sh car.csv car-capture`. Exit 0 from this shell command means capture completed. Copy the whole capture back and run `python3 motion-kit-qnx/host/comparison_report.py car-capture --json > car-comparison.json` on the analysis host. The target needs POSIX shell utilities and FIFO support. Python runs on the host. The current field evidence covers the Linux host. The QNX guest and Pi repeat runs are tracked in [#56](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/56) and [#57](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/57).
+Copy or archive the complete install directory, then unpack it anywhere on a target with the matching QNX OS, architecture and runtime. Run the reference trial from the unpacked directory. The argument is a new capture directory under an existing parent.
+
+```sh
+cd '/data/relocated motion kit'
+sh bin/compare.sh /data/reference-capture
+```
+
+The bundled `reference.csv` contains 20 synthetic observations with constant 2 m/s forward speed and 0.125 rad/s angular rate at 100 ms intervals. It uses the shipped 100 ms period and 65 ms deadline. To try a prepared recording, pass it first, for example `sh bin/compare.sh car.csv /data/car-capture`.
+
+| Install directory | Contents and use |
+| --- | --- |
+| `bin/` | Target-native broker, two workers, independent receipt collector, candidate manifest and runner |
+| `share/shadowdeploy/` | Target runner internals, observe profile, bundle OS and architecture, and reference CSV |
+| `host/` | Python 3.9+ converters, report and receipt verification tools. Copy this directory to the analysis host. |
+
+The runner checks the bundle platform and the manifest for the executing target. It checks the receiver can start and runs bounded incumbent and candidate handshakes without sending samples. Use the SDK-matched target libraries, including the QNX loader `ldqnx-64.so.2` and the linked C/C++ runtimes. Where available, target `ldd` helps identify an unresolved dependency. The target needs `sh` and the `mkdir`, `mkfifo`, `cat`, `rm`, `rmdir` and `sleep` utilities on `PATH`. Put the capture on a writable filesystem that supports named pipes, such as a mounted QNX6 `/data` volume. Observation uses FIFOs and native worker IPC, so the trial has no control socket to configure.
+
+For a minimal QNX installation, set up missing utility names with the [target utility overlay](qualification.md#minimal-qnx-images). See the [relocated kit evidence](evidence/relocatable-motion-kit.md) for the completed reference captures and refused preflight cases.
+
+A target exit status of 0 means capture completed. Copy the entire capture directory to a separate host and run:
+
+```sh
+python3 host/comparison_report.py reference-capture --json > reference-comparison.json
+```
+
+Open the report and the captured `telemetry.jsonl` in the Workbench. Use a new directory for each trial. Keep the kit and trace inputs fixed during a run. When recording results, include the kit revision and target architecture, SDK and BSP/image revision, runtime version, input hash, command, exit status and independent receipt check. Keep host, QEMU and physical Pi evidence separate. [Recorded Linux-host trials](evidence/field-comparison.md)
 
 ## Import a team's decoded CAN capture or ROS 2 bag
 

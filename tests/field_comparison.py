@@ -91,6 +91,80 @@ class FieldComparison(unittest.TestCase):
             self.assertEqual(rerun.returncode, 2)
             self.assertEqual(json.loads(rerun.stdout)["verdict"], "incomplete")
 
+    def test_relocated_reference_and_preflight(self):
+        kit = self.kit / "share/shadowdeploy/ego_motion"
+        capture = self.root / "reference capture"
+        commands = self.root / "minimum target commands"
+        commands.mkdir()
+        for name in ("sh", "cat", "mkdir", "mkfifo", "rm", "rmdir", "sleep"):
+            (commands / name).symlink_to(shutil.which(name))
+        env = dict(os.environ, PATH=str(commands))
+        command = ["/bin/sh", self.kit / "bin/compare.sh"]
+        old = self.root / "existing capture"
+        old.mkdir()
+        marker = old / "keep"
+        marker.write_text("preserve")
+        for path, error in ((old, "already exists"), (self.root / "absent parent" / "capture", "parent directory")):
+            run = subprocess.run([*command, path], env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(run.returncode, 2, run.stderr)
+            self.assertIn(error, run.stderr)
+        self.assertEqual(marker.read_text(), "preserve")
+
+        (commands / "cat").unlink()
+        run = subprocess.run([*command, capture], env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(run.returncode, 2, run.stderr)
+        self.assertIn("Install missing target utility: cat", run.stderr)
+        self.assertFalse(capture.exists())
+        (commands / "cat").symlink_to(shutil.which("cat"))
+
+        # Simulate a target that supplies mkfifo but whose chosen directory does not support it.
+        utility = commands / "mkfifo"
+        utility.unlink()
+        utility.write_text("#!/bin/sh\nexit 1\n")
+        utility.chmod(0o755)
+        run = subprocess.run([*command, capture], env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(run.returncode, 2, run.stderr)
+        self.assertIn("FIFO", run.stderr)
+        self.assertFalse(capture.exists())
+        utility.unlink()
+        utility.symlink_to(shutil.which("mkfifo"))
+
+        with tempfile.TemporaryDirectory(dir=self.root) as directory:
+            broken = Path(directory) / "relocated bad kit"
+            shutil.copytree(self.kit, broken)
+            target = broken / "share/shadowdeploy/ego_motion/bundle-platform.txt"
+            target.write_text("other-os/other-architecture\n")
+            run = subprocess.run(["/bin/sh", broken / "bin/compare.sh", capture],
+                                 env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(run.returncode, 2, run.stderr)
+            self.assertIn("platform mismatch", run.stderr)
+            target.write_text((kit / target.name).read_text())
+            bad_worker = broken / "bin/motion-candidate"
+            bad_worker.unlink()
+            bad_worker.write_text("#!/missing-target-loader\n")
+            bad_worker.chmod(0o755)
+            run = subprocess.run(["/bin/sh", broken / "bin/compare.sh", capture],
+                                 env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(run.returncode, 2, run.stderr)
+            self.assertIn("Candidate worker preflight failed", run.stderr)
+            self.assertFalse(capture.exists())
+
+        reference = kit / "reference.csv"
+        records = reference.read_text().splitlines()
+        if self.period_ms != 100:
+            reference.write_text(records[0] + "\n" + "".join(
+                f"{123 + i * self.period_ms * 1_000_000},{line.split(',')[1]}\n"
+                for i, line in enumerate(records[1:])))
+        result = subprocess.run([*command, capture], env=env, cwd=self.root, capture_output=True, text=True, timeout=25)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("comparison_report.py", result.stdout)
+        report = json.loads(subprocess.check_output(
+            [sys.executable, self.kit / "host/comparison_report.py", capture, "--json"]))
+        self.assertEqual((report["verdict"], report["incumbent_receipts"]), ("eligible", len(records) - 1))
+        self.assertFalse((capture / ".pipes").exists())
+        self.assertEqual((capture / "source-timestamps.ns").read_text().splitlines(),
+                         [line.split(",")[0] for line in reference.read_text().splitlines()[1:]])
+
     def test_invalid_trace_saved_inconclusive(self):
         capture = self.root / "invalid"
         run = subprocess.run([sys.executable, self.kit / "host/compare.py", self.root / "missing.csv", capture],

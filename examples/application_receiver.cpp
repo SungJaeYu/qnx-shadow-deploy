@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--check") == 0) return 0;
     unsigned remaining = 0;
     if (argc == 3 && std::strcmp(argv[1], "--max-records") == 0) {
         const auto end = argv[2] + std::strlen(argv[2]);
@@ -17,7 +18,7 @@ int main(int argc, char** argv) {
         if (parsed.ec != std::errc{} || parsed.ptr != end || fd <= STDERR_FILENO ||
             !shadow::write_exact(fd, "ready\n", 6) || close(fd) == -1) return 1;
     } else if (argc != 1) {
-        std::fputs("Usage: shadow-receive-authority [--ready-fd FD | --max-records N]\n", stderr);
+        std::fputs("Usage: shadow-receive-authority [--ready-fd FD | --max-records N | --check]\n", stderr);
         return 2;
     }
     // Application authority records fit a single POSIX pipe write, even
