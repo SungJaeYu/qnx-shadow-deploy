@@ -106,10 +106,76 @@ class DeploymentHook(unittest.TestCase):
         self.assertEqual(json.loads(stdout), dict(outcome=outcome, generation=generation,
                                                   reason=reason, active_owner=owner))
 
+    def timed_broker(self, **options):
+        with (self.root / "broker.stderr").open("w") as diagnostics:
+            return self.broker(phase_log=diagnostics, **options)
+
+    def append_commit_diagnostics(self, broker):
+        exit_before_collection = broker.poll()
+        stopped_for_diagnostics = False
+        if exit_before_collection is None:
+            # A hook may deliver a terminal result before the broker flushes its summary.
+            try:
+                broker.wait(timeout=0.25)
+            except subprocess.TimeoutExpired:
+                stopped_for_diagnostics = True
+                self.stop(broker)
+
+        rows = [json.loads(line) for line in self.log.read_text().splitlines(keepends=True)
+                if line.endswith("\n")]
+        samples = [row for row in rows if row["type"] == "sample"][-3:]
+        summary = next((row for row in reversed(rows) if row["type"] == "summary"), None)
+        phase_rows, other_stderr = {}, []
+        for line in (self.root / "broker.stderr").read_text().splitlines():
+            if line.startswith('{"type":"phase_timing"'):
+                phase = json.loads(line)
+                phase_rows[phase["sequence"]] = phase
+            else:
+                other_stderr.append(line)
+
+        def offsets(record, origin):
+            if record is None:
+                return None
+            return {key: value - origin for key, value in record.items()
+                    if key.endswith("_ns") and value is not None}
+
+        for sample in samples:
+            phase = phase_rows.get(sample["sequence"])
+            if phase is None:
+                continue
+            acquired_ns = phase["acquired_ns"]
+            sample["phase_timing_offsets_from_acquisition_ns"] = {
+                "broker": offsets(phase, acquired_ns),
+                "baseline": offsets(phase["baseline"], acquired_ns),
+                "candidate": offsets(phase["candidate"], acquired_ns),
+            }
+
+        print("Commit failure broker diagnostics " + json.dumps({
+            "command": broker.args,
+            "exit_before_collection": exit_before_collection,
+            "stopped_for_diagnostics": stopped_for_diagnostics,
+            "exit": broker.returncode,
+            "last_samples": samples,
+            "terminal_summary": summary,
+            "stderr_tail": other_stderr[-3:],
+        }), file=sys.stderr)
+
+    def expect_commit(self, broker, path, generation, timeout_ms=DEFAULT_HOOK_TIMEOUT_MS):
+        process = self.hook(path, timeout_ms)
+        self.addCleanup(self.stop, process)
+        try:
+            self.outcome(process, 0, "committed", generation, "probation_passed", "candidate")
+        except (AssertionError, ValueError, subprocess.TimeoutExpired):
+            try:
+                self.append_commit_diagnostics(broker)
+            except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+                print(f"Could not collect broker diagnostics: {error}", file=sys.stderr)
+            raise
+
     def test_reject_rollback_retry_commit_and_refusal(self):
         # Give sanitized workers headroom on shared CI hosts so this tests
         # crash rollback without a competing IPC timeout.
-        self.broker(period_ms=200, deadline_ms=150)
+        broker = self.timed_broker(period_ms=200, deadline_ms=150)
         lifecycle_timeout_ms = 8000
         bad = self.manifest("bad protocol.manifest", protocol=1)
         crash = self.manifest("crash.manifest", mode="crash", fault_after=25)
@@ -119,7 +185,7 @@ class DeploymentHook(unittest.TestCase):
             self.wait_for(lambda r: r.get("generation") == 2 and r.get("event") == "candidate_promoted")
             self.outcome(self.hook(good), 4, "refused", None, "deployment_busy", "candidate")
             self.outcome(pending, 3, "rolled_back", 2, "worker_disconnected", "baseline")
-        self.outcome(self.hook(good, lifecycle_timeout_ms), 0, "committed", 3, "probation_passed", "candidate")
+        self.expect_commit(broker, good, 3, lifecycle_timeout_ms)
         self.outcome(self.hook(bad), 4, "refused", None, "deployment_already_committed", "candidate")
         self.assertFalse(any(json.loads(line).get("generation") == 4
                              for line in self.log.read_text().splitlines() if line.endswith("}")))
@@ -194,7 +260,7 @@ class DeploymentHook(unittest.TestCase):
             self.fail(f"{error}\nlast authority receipt={last_receipt.copy()}, broker exit={status}\n{diagnostics}")
 
     def test_completed_preparation_rejection_reserves_generation_until_reported(self):
-        broker = self.broker(control_stdin=True)
+        broker = self.timed_broker(control_stdin=True)
         bad = self.manifest("bad.manifest", protocol=1)
         good = self.manifest("good.manifest")
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as first:
@@ -220,7 +286,7 @@ class DeploymentHook(unittest.TestCase):
                 self.assertEqual(json.loads(result), dict(outcome="rejected", generation=1,
                                                           reason="manifest_protocol_mismatch", active_owner="baseline"))
         self.wait_for(lambda r: r.get("event") == "command_rejected" and r.get("generation") == 1)
-        self.outcome(self.hook(good), 0, "committed", 2, "probation_passed", "candidate")
+        self.expect_commit(broker, good, 2)
 
     def test_fragmented_request_isolated_from_next_client(self):
         broker = self.broker(wait_for_ready=False, **LIFECYCLE_TIMING)
