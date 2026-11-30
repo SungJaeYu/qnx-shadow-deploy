@@ -394,6 +394,10 @@ class ReplayInputTiming(unittest.TestCase):
                     self.assertEqual(rows[-1]["delivered_outputs"], 4)
                 self.assertEqual(len((result / "authority.receipts").read_text().splitlines()),
                                  rows[-1]["delivered_outputs"])
+                report = json.loads(subprocess.check_output([sys.executable,
+                    ROOT / "examples/ego_motion/replay_timing.py", result, "--sequence", "4"]))
+                self.assertEqual((report["source_gap_ms"], report["input_wait_ms"]), (1250, wait_ms))
+                self.assertEqual(report["producer"], producer[-1])
 
 
 if __name__ == "__main__":

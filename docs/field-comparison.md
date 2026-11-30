@@ -44,6 +44,17 @@ python3 motion-kit/host/compare.py robot.csv robot-capture
 
 NCLT emits the first real wheel sample at least 100 ms after the previous retained one by default. Adjust `--min-interval-ms` for another profile. Wheel odometry can slip and the body-up axis can tilt with the platform. Compare estimates in the frame defined for each integration. The presence bits mean a measurement was supplied. They carry no estimate of accuracy. Source archives, session IDs and hashes are in the [evidence record](evidence/field-comparison.md). [KITTI-360](https://www.cvlibs.net/datasets/kitti-360/download.php) · [NCLT sensor archives](https://robots.engin.umich.edu/nclt/) · [NCLT sensor frames and fields, tables 4 and 8](https://robots.engin.umich.edu/nclt/nclt.pdf)
 
+## Evaluate speed against the separate NCLT GPS stream
+
+Keep GPS outside the worker input. Use the GPS fixes as an offline reference after the wheel and Microstrain comparison. Table 7 specifies the acquisition clock in microseconds, fix mode and speed over ground in m/s. [NCLT data documentation](https://robots.engin.umich.edu/nclt/nclt.pdf)
+
+```sh
+tar -xzf 2012-01-08_sen.tar.gz 2012-01-08/gps.csv
+python3 motion-kit/host/evaluate_nclt.py robot-capture 2012-01-08/gps.csv
+```
+
+The evaluator converts reference times to the recorded input's nanosecond clock. It matches the nearest mode-2 or better fix with a finite nonnegative speed within 50 ms, with no interpolation. It reports matched coverage and the maximum clock offset, and computes MAE and RMSE against the magnitude of forward speed. The paired metrics use the exact same observations for both workers. GPS ground speed is a proxy because lateral motion and terrain can separate it from body-forward speed. It carries no forward/reverse sign or independent angular-rate reference. For angular rate, use the reported candidate–incumbent agreement. The car importer uses both channels from OXTS, so its comparison reports agreement against the input and output continuity.
+
 ## Connect your application
 
 Copy `examples/ego_motion` into your project and configure with `-DSHADOWDEPLOY_SOURCE=/absolute/path/to/qnx-shadow-deploy`. Replace `update()` in the worker or pass separate `-DMOTION_INCUMBENT_SOURCE=...` and `-DMOTION_CANDIDATE_SOURCE=...` files. The worker wrapper handles IPC. The application-owned adapter validates samples, outputs and handoff continuity. For a different schema update the contract ID, sizes, manifest arguments and host field dictionary together.
@@ -89,6 +100,32 @@ python3 host/comparison_report.py reference-capture --json > reference-compariso
 ```
 
 Open the report and the captured `telemetry.jsonl` in the Workbench. Use a new directory for each trial. Keep the kit and trace inputs fixed during a run. When recording results, include the kit revision and target architecture, SDK and BSP/image revision, runtime version, input hash, command, exit status and independent receipt check. Keep host, QEMU and physical Pi evidence separate. [Recorded Linux-host trials](evidence/field-comparison.md)
+
+## Diagnose an input timeout on the target
+
+Enable paired input timing explicitly. The strict profile keeps the original 100 ms period, 100 ms inter-record input wait, 48.75 ms worker IPC freshness cutoff and 65 ms decision deadline.
+
+```sh
+SHADOW_COMPARISON_TIMING=1 sh bin/compare.sh robot.csv /data/strict-robot
+```
+
+The producer records the source time, scheduled target time, wake, write begin and end, and write result for up to 4096 sequences. The broker separately records entry to the input wait, its absolute expiry, full-frame read completion and return. The run formats both journals after the measurement loop and the runner preserves them on timeout. A producer stopped before its scheduled wake records that state. An unavailable row or timestamp leaves the elapsed phase unknown. Copy the capture to a host and summarize the failed sequence with:
+
+```sh
+python3 host/replay_timing.py strict-robot
+python3 host/replay_timing.py strict-robot --sequence 13
+```
+
+The optional `profile-arrival-125.conf` explicitly gives the broker 125 ms to wait for an inter-record arrival. The 100 ms period, 48.75 ms freshness budget, 65 ms decision deadline and original source intervals still apply. Keep it as a separate capture so its result can be compared with the strict trial.
+
+```sh
+SHADOW_COMPARISON_TIMING=1 SHADOW_TRIAL_CHECK_WORKERS=1 \
+  sh share/shadowdeploy/run_comparison.sh bin/shadow-application bin/shadow-receive-authority \
+    share/shadowdeploy/ego_motion/profile-arrival-125.conf bin/motion-incumbent bin/motion.manifest \
+    robot.csv /data/arrival125-robot
+```
+
+For the deliberate sign regression, copy the whole `examples/ego_motion` project outside the checkout and point CMake to its included `reversed_axis.cpp` using `-DMOTION_CANDIDATE_SOURCE=/absolute/path/to/copied/reversed_axis.cpp`. Use the same SDK toolchain, contract, profile and pinned car CSV. Keep the standard kit and its captures separately.
 
 ## Import a team's decoded CAN capture or ROS 2 bag
 
