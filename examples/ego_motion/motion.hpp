@@ -8,6 +8,7 @@ constexpr char contract[] = "ego-motion-v1";
 constexpr unsigned size = 21;
 constexpr unsigned speed_valid = 1;
 constexpr unsigned rate_valid = 2;
+constexpr double max_speed_mps = 100.0;
 struct Sample { double speed, rate; unsigned valid; std::uint32_t rate_age_us; };
 
 // Little-endian IEEE 754 binary64 channels followed by a presence byte and little-endian gyro age (microseconds).
