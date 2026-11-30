@@ -1,9 +1,12 @@
 """Check a signalled resident broker and its independently received output prefix."""
 import json
 import os
+from queue import Empty, Queue
 import subprocess
 import sys
 import tempfile
+from threading import Thread
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -23,29 +26,66 @@ with tempfile.TemporaryDirectory() as tmp:
     with path.open("w") as output, os.fdopen(read_fd) as source:
         receiver = subprocess.Popen([build / "shadow-receive-authority"], stdin=source, stdout=output)
     try:
-        with os.fdopen(write_fd, "wb") as sink:
+        errors = Path(tmp) / "broker.stderr"
+        with os.fdopen(write_fd, "wb") as sink, errors.open("w") as stderr:
             args = [broker, "--worker", build / "shadow-worker", "--until-stopped", "--output-fd", str(write_fd),
                     "--candidate-manifest", build / "candidate.manifest", "--stage-at", "17",
                     "--deadline-ms", "75", "--period-ms", "100", "--qualify", "2", "--probation", "3"]
-            proc = subprocess.Popen(args, stdout=subprocess.PIPE, text=True, pass_fds=(write_fd,))
-        rows = []
+            proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=stderr, text=True, pass_fds=(write_fd,))
+        lines = []
+        pending = Queue()
+
+        def drain_telemetry():
+            try:
+                with proc.stdout:
+                    for line in proc.stdout:
+                        lines.append(line)
+                        pending.put(line)
+            finally:
+                pending.put(None)
+
+        reader = Thread(target=drain_telemetry, daemon=True)
+        reader.start()
         try:
-            for line in proc.stdout:
+            # Allow the asynchronous stage its existing five-second preparation window
+            # after sequence 17, followed by qualification and probation at 100 ms.
+            deadline = time.monotonic() + 8
+            samples_seen = 0
+            committed = False
+            terminal_events = {"preparation_failed", "command_rejected", "candidate_rejected",
+                               "candidate_rolled_back", "output_stopped"}
+            timeout_message = "resident broker did not commit and reach sequence 32 before shutdown"
+            while not (samples_seen >= 32 and committed):
+                remaining = deadline - time.monotonic()
+                assert remaining > 0, timeout_message
+                try:
+                    line = pending.get(timeout=remaining)
+                except Empty:
+                    raise AssertionError(timeout_message) from None
+                assert line is not None, f"broker closed telemetry before requested shutdown: {proc.poll()}"
                 row = json.loads(line)
-                rows.append(row)
-                if row.get("sequence") == 32:
-                    proc.terminate()
+                assert row.get("event") not in terminal_events, row
+                if row["type"] == "sample":
+                    samples_seen = row["sequence"]
+                    committed |= row.get("event") == "candidate_committed"
+            proc.terminate()
             assert proc.wait(timeout=4) == 130
+        except Exception:
+            print(f"Resident broker telemetry tail: {''.join(lines[-8:])}", file=sys.stderr)
+            print(f"Resident broker stderr: {errors.read_text()[-2000:]}", file=sys.stderr)
+            raise
         finally:
             if proc.poll() is None:
                 proc.kill()
-            proc.wait()
-            proc.stdout.close()
+            proc.wait(timeout=4)
+            reader.join(timeout=4)
+        assert not reader.is_alive(), "broker telemetry did not close after exit"
+        rows = [json.loads(line) for line in lines]
         assert receiver.wait(timeout=4) == 0
     finally:
         if receiver.poll() is None:
             receiver.kill()
-        receiver.wait()
+        receiver.wait(timeout=4)
     assert rows[0]["requested_inputs"] is None and rows[-1]["unprocessed_inputs"] is None
     assert rows[-1]["interrupted"] and rows[-1]["samples"] >= 32
     assert any(row.get("event") == "candidate_committed" for row in rows)
