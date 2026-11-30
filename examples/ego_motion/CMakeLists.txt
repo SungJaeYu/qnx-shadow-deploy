@@ -78,3 +78,34 @@ install(PROGRAMS compare.py evaluate_nclt.py replay_timing.py DESTINATION host)
 install(FILES motion-fields.json encode_trace.py stack_trace.py "${SHADOWDEPLOY_SOURCE}/tools/comparison_report.py"
         "${SHADOWDEPLOY_SOURCE}/tools/verify_output_receipts.py" "${SHADOWDEPLOY_SOURCE}/tools/verify_qnx_logs.py"
         DESTINATION host)
+
+set(MOTION_MODEL_FILE "" CACHE FILEPATH "Optional versioned wheel-speed model to embed in motion-model")
+if(MOTION_MODEL_FILE)
+  find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+  set(model_tool "${CMAKE_CURRENT_SOURCE_DIR}/model_artifact.py")
+  set(model_header "${CMAKE_CURRENT_BINARY_DIR}/motion_model_data.hpp")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+               "${MOTION_MODEL_FILE}" "${model_tool}" "${CMAKE_CURRENT_SOURCE_DIR}/evaluate_nclt.py")
+  execute_process(COMMAND "${Python3_EXECUTABLE}" "${model_tool}" embed "${MOTION_MODEL_FILE}" "${model_header}"
+                  OUTPUT_VARIABLE model_sha256 OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+  add_executable(motion-model model_worker.cpp)
+  target_include_directories(motion-model PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+  target_link_libraries(motion-model PRIVATE shadow_application_wire)
+  shadow_target_platform(model_os model_arch)
+  file(GENERATE OUTPUT "$<TARGET_FILE_DIR:motion-model>/motion-model.manifest" CONTENT
+"format=2\nartifact=${model_sha256}\nexecutable=./$<TARGET_FILE_NAME:motion-model>\nprotocol=3\narchitecture=${model_arch}\nos=${model_os}\ncontract=ego-motion-v1\nreplay_samples=5\ninput_size=21\noutput_size=21\nadapter_abi=1\nargc=1\narg_0=${model_sha256}\n")
+  add_dependencies(motion-comparison motion-model)
+  install(TARGETS motion-model RUNTIME DESTINATION bin)
+  install(FILES "$<TARGET_FILE_DIR:motion-model>/motion-model.manifest" DESTINATION bin)
+  install(PROGRAMS model_artifact.py model_evidence.py DESTINATION host)
+  if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+    enable_testing()
+    set(test_dir "${SHADOWDEPLOY_SOURCE}/tests")
+    add_executable(motion-model-tests "${test_dir}/motion_model_tests.cpp")
+    target_include_directories(motion-model-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME motion-model-features COMMAND motion-model-tests)
+    add_test(NAME motion-model-identity COMMAND "${Python3_EXECUTABLE}" "${test_dir}/motion_model_identity.py"
+             "${MOTION_MODEL_FILE}" $<TARGET_FILE:motion-model> "$<TARGET_FILE_DIR:motion-model>/motion-model.manifest"
+             $<TARGET_FILE:shadow-application> $<TARGET_FILE:motion-incumbent> "${CMAKE_CURRENT_SOURCE_DIR}/profile.conf" "${model_tool}")
+  endif()
+endif()

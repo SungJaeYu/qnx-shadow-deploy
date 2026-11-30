@@ -10,7 +10,7 @@ bool channel(double value, bool present, double limit) {
 int valid(const std::uint8_t* bytes) {
     const auto s = motion::decode(bytes);
     return s.valid >= 1 && s.valid <= 3 && s.rate_age_us <= 30000 &&
-        ((s.valid & motion::rate_valid) || s.rate_age_us == 0) && channel(s.speed, s.valid & motion::speed_valid, 100.0)
+        ((s.valid & motion::rate_valid) || s.rate_age_us == 0) && channel(s.speed, s.valid & motion::speed_valid, motion::max_speed_mps)
         && channel(s.rate, s.valid & motion::rate_valid, 4.0);
 }
 int comparable(const std::uint8_t* reference, const std::uint8_t* proposed) {
