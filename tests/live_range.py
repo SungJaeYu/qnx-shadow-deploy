@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
+from array import array
+import fcntl
 import json
 import os
 from pathlib import Path
+import select
 import subprocess
 import sys
+import termios
 import time
 import unittest
 
@@ -25,7 +29,8 @@ def frame(sequence, acquired_ns=None, range_mm=10250):
 
 
 class LiveRangeTest(unittest.TestCase):
-    def run_broker(self, produce, samples=3, split=True, *, period_ms=PERIOD_MS, deadline_ms=DEADLINE_MS):
+    def run_broker(self, produce, samples=3, split=True, *, period_ms=PERIOD_MS,
+                   deadline_ms=DEADLINE_MS, producer_timing=None):
         input_read, input_write = os.pipe()
         output_read, output_write = os.pipe()
         options = ["--output-fd", str(output_write)] if split else []
@@ -37,39 +42,92 @@ class LiveRangeTest(unittest.TestCase):
              str(input_read), *options],
             pass_fds=inherited, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         ) as broker:
-            os.close(input_read)
+            if producer_timing is None:
+                os.close(input_read)
             os.close(output_write)
             with os.fdopen(input_write, "wb", buffering=0) as writer, os.fdopen(output_read, "rb") as output:
+                def consumed_prefix(cutoff_ns):
+                    # This extra reader only observes queue depth and never
+                    # consumes data. It masks EPIPE while held, so also check
+                    # the child status before and during the bounded wait.
+                    unread = array("i", [0])
+                    while broker.poll() is None and monotonic_ns() < cutoff_ns:
+                        fcntl.ioctl(input_read, termios.FIONREAD, unread, True)
+                        if unread[0] == 0:
+                            consumed_ns = monotonic_ns()
+                            if consumed_ns < cutoff_ns and broker.poll() is None:
+                                return consumed_ns
+                            break
+                        os.sched_yield()
+                    raise TimeoutError("broker exited or the prefix was not consumed before freshness cutoff")
+
                 try:
-                    meta = json.loads(broker.stdout.readline())
-                    self.assertEqual(meta["input_source"], "live-range-mm")
-                    self.assertEqual(meta["release_policy"], "acquisition-relative")
-                    self.assertNotIn("guarded_release_proof", meta)
-                    produce(writer)
-                    events, errors = broker.communicate(timeout=4)
+                    producer_failure = None
+                    try:
+                        if not select.select([broker.stdout], [], [], 4)[0]:
+                            raise TimeoutError("broker did not emit startup metadata")
+                        line = broker.stdout.readline()
+                        if not line:
+                            raise BrokenPipeError("broker exited before startup metadata")
+                        meta = json.loads(line)
+                        self.assertEqual(meta["input_source"], "live-range-mm")
+                        self.assertEqual(meta["release_policy"], "acquisition-relative")
+                        self.assertNotIn("guarded_release_proof", meta)
+                        if producer_timing is None:
+                            produce(writer)
+                        else:
+                            produce(writer, consumed_prefix)
+                    except (BrokenPipeError, TimeoutError) as error:
+                        producer_failure = error
+                    finally:
+                        if producer_timing is not None:
+                            os.close(input_read)
+
+                    try:
+                        events, errors = broker.communicate(timeout=4)
+                    except subprocess.TimeoutExpired as error:
+                        broker.kill()
+                        events, errors = broker.communicate()
+                        if producer_failure is None:
+                            producer_failure = error
                     rows = [json.loads(line) for line in events.splitlines()]
                     for row in rows:
                         self.assertNotIn("previous_work_completed_offset_ns", row)
-                    return (broker.returncode, rows,
-                            errors.decode(), [json.loads(line) for line in output])
+                    diagnostics = errors.decode()
+                    if producer_failure is not None or (broker.returncode and producer_timing is not None):
+                        summary = next((row for row in reversed(rows) if row["type"] == "summary"), None)
+                        diagnostics += (f"\nproducer: {producer_failure}; broker exit: {broker.returncode}"
+                                        f"\nproducer timings: {producer_timing}; broker summary: {summary}")
+                    if producer_failure is not None:
+                        self.fail(diagnostics)
+                    return (broker.returncode, rows, diagnostics, [json.loads(line) for line in output])
                 finally:
                     if broker.poll() is None:
                         broker.kill()
 
     def test_fragmentation_and_original_acquisition_budget(self):
         acquired = []
+        producer_timing = []
 
-        def produce(writer):
+        def produce(writer, consumed_prefix):
+            due_ns = monotonic_ns()
             for sequence, mm in enumerate((10250, 10275, 10300), 1):
-                acquired.append(monotonic_ns())
-                record = frame(sequence, acquired[-1], mm)
+                while (remaining_ns := due_ns - monotonic_ns()) > 0:
+                    time.sleep(remaining_ns / 1e9)
+                stamp = monotonic_ns()
+                acquired.append(stamp)
+                timing = {"sequence": sequence, "due_ns": due_ns, "acquired_ns": stamp}
+                producer_timing.append(timing)
+                record = frame(sequence, stamp, mm)
                 writer.write(record[:10])
-                time.sleep(0.005)
+                timing["prefix_written_ns"] = monotonic_ns()
+                cutoff_ns = stamp + DEADLINE_MS * 750_000
+                timing["prefix_consumed_ns"] = consumed_prefix(cutoff_ns)
                 writer.write(record[10:])
-                if sequence < 3:
-                    time.sleep(PERIOD_MS / 1000)
+                timing["suffix_written_ns"] = monotonic_ns()
+                due_ns = stamp + PERIOD_MS * 1_000_000
 
-        code, events, errors, _ = self.run_broker(produce, split=False)
+        code, events, errors, _ = self.run_broker(produce, split=False, producer_timing=producer_timing)
         self.assertEqual(code, 0, errors)
         rows = events[:-1]
         self.assertEqual([row["sequence"] for row in rows], [1, 2, 3])
@@ -79,7 +137,8 @@ class LiveRangeTest(unittest.TestCase):
         self.assertTrue(all(row["baseline"]["position"] is not None and
                             row["candidate"]["position"] is not None for row in rows))
         acquired.clear()
-        code, events, errors, authority = self.run_broker(produce)
+        producer_timing.clear()
+        code, events, errors, authority = self.run_broker(produce, producer_timing=producer_timing)
         self.assertEqual(code, 0, errors)
         summary = events[-1]
         self.assertEqual([row["sequence"] for row in authority], [1, 2, 3])
