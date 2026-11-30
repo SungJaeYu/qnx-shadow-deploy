@@ -99,3 +99,25 @@ The first native campaign used source `7c9ea03`, the QNX SDP 8.0.6 Release build
 The first attempt's sequence 6 producer write completed 1.244 ms after scheduled acquisition. The broker entered its receive wait at 234.854 ms and finished reading at 235.185 ms after scheduled acquisition. The frame exceeded the freshness cutoff. The repeat replayed six observations and the 54 valid candidate replies averaged 1.545 ms including IPC, with a 2.345 ms maximum. Independent recomputation matched all 54 speed corrections and the unchanged rate, presence and age bytes. The paired GPS RMSE was 0.2514 m/s for the incumbent and 0.1990 m/s for the model over 38 observations. Angular-rate disagreement was 0.01454 rad/s RMSE over 54 pairs. The substituted model supplied one valid replay reply before rejection and zero valid live candidate observations.
 
 The isolated stock benchmark took 442.816 µs for 1,000 warm-up calls and averaged 105.936 ns per call for 1,000,000 steady calls. The replacement took 450.387 µs for warm-up and averaged 107.758 ns per steady call. These guest measurements describe the isolated synthetic estimator loop. The IPC and receipt measurements above use the held-out recordings. The capture archive SHA-256 is `c96d69e39d9240b7c02e67cb9cd058ef9498da3dfefa0eed7ca03fb989031b16`.
+
+### Published runner and separate-sink replay
+
+The guest revalidation used source `07e2440`, the same SDK, guest image and 125 ms arrival profile, and the guarded runner from #57. Each capture matched all 60 original packet bytes and timestamps and verified the incumbent as the sole authority. The earlier stale-input capture remains part of the record. A host driver import error in the repeat campaign stopped an attempt before guest boot and was corrected before the measured runs.
+
+| Trial | Verdict | On-time incumbent receipts | Max acquisition-to-receiver |
+| --- | --- | ---: | ---: |
+| Stock, diagnostics enabled | Eligible at 12 | 60/60 | 7.592 ms |
+| +3 m/s intercept | Replay preparation rejected after sequence 6 | 60/60 | 8.615 ms |
+| Stock, diagnostics disabled | Eligible at 12 | 60/60 | 6.638 ms |
+| Guest separate-sink bench replay | Eligible at 12 | 60/60 | 6.834 ms |
+
+The independent calculation reproduced all 54 model outputs in each eligible run. During the diagnostic stock replay, the 54 valid replies averaged 1.680 ms with IPC and reached a maximum of 2.621 ms. The stock benchmark took 433.178 µs for 1,000 warm-up calls and averaged 107.140 ns per steady call. The replacement took 390.413 µs to warm up and averaged 106.970 ns per steady call. The worker and comparison preflight both returned 2 for a mismatched model hash before capture. Guest records again yielded the 38 paired GPS observations and the same speed and angular-rate metrics above.
+
+The guest bench used a recorded-packet producer, an observation broker on a private FIFO and an independent receiver on a separate output FIFO. A macOS bench also used an open-ended observation broker, staged the stock candidate over stdin and recorded a clean operator stop after 60 independent receipts. These are controlled feeds of recorded samples. The Pi results in the [field evidence](evidence/field-comparison.md) use the classical motion workers. The exact guest model revalidation archive SHA-256 is `6f4095be9144ec52752ca99fb9fdeeaf878ac56e4856fe8034da65a05db14d92`.
+
+| Revalidated guest artifact | SHA-256 |
+| --- | --- |
+| Stock worker | `f6685e4f4d46b0624ec43e1f9e5d9653efd0611f2ae0e8d451c963c612259265` |
+| Stock manifest | `c0668e9258a1a6ee6796d5edda0d0d49b30271d6467c75a79a47870d2fe3f1eb` |
+| Regression worker | `25b73c34c8c11919c14a19ed5f6fe594151bf4a07a03413e0fb6734cce57bb5f` |
+| Regression manifest | `e3d9c96c9a6d1dfcd1d95412df0b96ca0d37744804e00a4f0987452d3a55cebd` |
