@@ -4,6 +4,8 @@ import io
 from copy import deepcopy
 import json
 import os
+import pty
+import select
 from pathlib import Path
 import subprocess
 import sys
@@ -15,6 +17,7 @@ import unittest
 BUILD = Path(sys.argv.pop()).resolve()
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from board_relay import BoardRelay, MAX_FRAME_BYTES, RING_SIZE
+from board_serial import consume_serial
 from led_events import LedEvents
 from serve import Handler, ThreadingHTTPServer
 from summarize_qnx_trials import trial, trial_continuity
@@ -291,6 +294,98 @@ class Pipeline(unittest.TestCase):
         relay.consume(io.BytesIO(encode(meta()) + encode(sample(1))))
         self.assertNotEqual(relay.snapshot()["run_id"], snapshot["run_id"])
         self.assertEqual(relay.snapshot()["rows"], [sample(1)])
+
+    def test_serial_reconnect_requires_metadata_and_preserves_same_run(self):
+        relay = BoardRelay("pi4")
+        stop = threading.Event()
+        with tempfile.TemporaryDirectory() as directory:
+            link = Path(directory) / "board-uart"
+
+            def connect_pty():
+                master, slave = pty.openpty()
+                link.unlink(missing_ok=True)
+                link.symlink_to(os.ttyname(slave))
+                os.close(slave)
+                return master
+
+            def await_view(condition):
+                until = time.monotonic() + 4
+                while time.monotonic() < until:
+                    snapshot = relay.snapshot()
+                    if condition(snapshot):
+                        return snapshot
+                    time.sleep(0.01)
+                self.fail(f"Serial relay state: {relay.snapshot()}")
+
+            first = dict(meta(), backend="qnx-native-ipc", producer_run_id="initial")
+            master = connect_pty()
+            reader = threading.Thread(target=consume_serial, args=(relay, link, stop))
+            reader.start()
+            try:
+                await_view(lambda view: view["upstream"] == "connected")
+                os.write(master, b"QNX boot\r\n# console\r\n" + encode(first).replace(b"\n", b"\r\n"))
+                os.write(master, encode(sample(1)) + encode(sample(3)))
+                before = await_view(lambda view: len(view["rows"]) == 2)
+                self.assertEqual(before["sequence_gaps"], 1)
+                os.close(master)
+                master = None
+                await_view(lambda view: view["upstream"] == "disconnected")
+
+                master = connect_pty()
+                await_view(lambda view: view["upstream"] == "connected")
+                os.write(master, encode(sample(4)) + encode(first) + encode(sample(1)) + encode(sample(3)))
+                old_event = {"type": "deployment", "after_sequence": 3, "generation": 1, "event": "stage_requested"}
+                new_event = dict(old_event, after_sequence=5)
+                summary = {"type": "summary", "samples": 6}
+                os.write(master, encode(old_event) + encode(sample(5)) + encode(new_event) + encode(summary))
+                after = await_view(lambda view: view["complete"])
+                self.assertEqual(after["run_id"], before["run_id"])
+                self.assertEqual(after["rows"], [sample(1), sample(3), sample(5), new_event, summary])
+                self.assertEqual(after["sequence_gaps"], 3)
+
+                os.write(master, encode(first) + encode(summary))
+                os.write(master, encode(dict(first, producer_run_id="replacement")) + encode(sample(1)))
+                fresh = await_view(lambda view: view["meta"] and view["meta"]["producer_run_id"] == "replacement"
+                                  and view["rows"] == [sample(1)])
+                self.assertNotEqual(fresh["run_id"], before["run_id"])
+                self.assertEqual(fresh["sequence_gaps"], 0)
+                self.assertEqual(fresh["malformed"], 1)  # Sample before reacquiring metadata.
+            finally:
+                stop.set()
+                if master is not None:
+                    os.close(master)
+                reader.join(timeout=3)
+                self.assertFalse(reader.is_alive())
+
+    def test_uart_spool_repeats_identity_without_sending_partial_lines(self):
+        def compact(row):
+            return (json.dumps(row, separators=(",", ":")) + "\n").encode()
+
+        with tempfile.TemporaryDirectory() as directory:
+            spool = Path(directory) / "run.jsonl"
+            header = compact(dict(meta(), producer_run_id="pi-1"))
+            frame = compact(sample(1))
+            summary = compact({"type": "summary", "samples": 1})
+            spool.write_bytes(header + frame[:-1])
+            with subprocess.Popen(["sh", TOOLS / "pi4/stream-uart.sh", spool],
+                                  stdout=subprocess.PIPE, bufsize=0) as forwarder:
+                def next_row():
+                    self.assertTrue(select.select([forwarder.stdout], [], [], 4)[0])
+                    return forwarder.stdout.readline()
+
+                try:
+                    self.assertEqual(next_row(), header)
+                    self.assertEqual(next_row(), header)
+                    with spool.open("ab") as stream:
+                        stream.write(frame[-1:] + summary)
+                    self.assertEqual(next_row(), header)
+                    self.assertEqual(next_row(), frame)
+                    self.assertEqual(next_row(), summary)
+                    self.assertEqual(next_row(), header)
+                    self.assertEqual(next_row(), summary)
+                finally:
+                    forwarder.terminate()
+                    forwarder.wait(timeout=3)
 
     def test_invalid_truth_is_malformed_and_preserves_gap(self):
         relay = BoardRelay("pi4")
