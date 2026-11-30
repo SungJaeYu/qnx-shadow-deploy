@@ -372,5 +372,90 @@ class ScalarApplicationComparison(unittest.TestCase):
             self.assertEqual(details["first_failure"]["recording_source_ns"], original[3] + 2_000_000_000)
 
 
+class ReplayInputTiming(unittest.TestCase):
+    def test_timeout_retains_both_sides_and_arrival_override_is_explicit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            settings = (ROOT / "examples/temperature/profile.conf").read_text().replace("continuous", "observe")
+            settings = test_schedule(settings, 500, 475)
+            strict = root / "strict.conf"
+            relaxed = root / "arrival-only.conf"
+            strict.write_text(settings)
+            relaxed.write_text(settings + "observation_input_wait_ms=900\n")
+            trace = root / "gap.csv"
+            source_times = [123, 500_000_123, 1_000_000_123, 2_250_000_123]
+            trace.write_text("source_ns,enclosure_temperature[degC]\n" +
+                             "".join(f"{stamp},22\n" for stamp in source_times))
+
+            def records(path, kind):
+                return [json.loads(line) for line in path.read_text().splitlines() if kind in line]
+
+            broker_args = root / "broker-args"
+            wrapper = root / "broker"
+            wrapper.write_text('''#!/bin/sh
+case "$1" in
+    --replay-trace|--config) printf '%s %s\\n' "$1" "$#" >> "$BROKER_ARGS" ;;
+esac
+exec "$REAL_BROKER" "$@"
+''')
+            wrapper.chmod(0o755)
+            env = dict(os.environ, SHADOW_COMPARISON_TIMING="1", BROKER_ARGS=str(broker_args),
+                       REAL_BROKER=str(BIN / "shadow-demo"))
+            command = ["sh", ROOT / "examples/run_comparison.sh", wrapper, BIN / "shadow-receive-authority"]
+            workers = [BIN / "shadow-scalar-worker", BIN / "temperature.manifest", trace]
+            for profile, expected_status, wait_ms in ((strict, 5, 500), (relaxed, 0, 900)):
+                result = root / profile.stem
+                broker_args.write_text("")
+                run = subprocess.run([*command, profile, *workers, result], env=env, capture_output=True,
+                                     text=True, timeout=10)
+                self.assertEqual(run.returncode, expected_status, run.stderr)
+                self.assertCountEqual(broker_args.read_text().splitlines(), ["--replay-trace 5", "--config 15"])
+                rows = [json.loads(line) for line in (result / "telemetry.jsonl").read_text().splitlines()]
+                producer = records(result / "producer.log", "replay_input_timing")
+                broker = records(result / "broker.log", "application_input_timing")
+                self.assertEqual([row["source_ns"] for row in producer], source_times)
+                self.assertEqual([row["sequence"] for row in broker], [1, 2, 3, 4])
+                self.assertEqual((rows[0]["period_ms"], rows[0]["deadline_ms"], rows[0]["ipc_budget_ms"],
+                                  rows[0]["input_wait_ms"], rows[0]["first_input_wait_ms"]),
+                                 (500, 475, 356.25, wait_ms, 1000))
+                self.assertEqual(broker[0]["receive_deadline_ns"] - broker[0]["receive_start_ns"], 1_000_000_000)
+                self.assertEqual(broker[-1]["receive_deadline_ns"] - broker[-1]["receive_start_ns"], wait_ms * 1_000_000)
+                for sent, received in zip(producer[:3], broker[:3]):
+                    self.assertEqual(sent["result"], "written")
+                    self.assertLessEqual(sent["scheduled_ns"], sent["wake_ns"])
+                    self.assertLessEqual(sent["wake_ns"], sent["write_begin_ns"])
+                    self.assertLessEqual(sent["write_begin_ns"], received["frame_completed_ns"])
+                    self.assertLessEqual(received["frame_completed_ns"], received["admission_ns"])
+                    self.assertLessEqual(received["admission_ns"], received["receive_return_ns"])
+                    self.assertEqual(received["acquired_ns"], sent["scheduled_ns"])
+                if expected_status:
+                    self.assertEqual(broker[-1]["error"], "application_input_timeout")
+                    self.assertIsNone(broker[-1]["frame_completed_ns"])
+                    self.assertLess(broker[-1]["receive_deadline_ns"], producer[-1]["scheduled_ns"])
+                    self.assertEqual(producer[-1]["result"], "stopped_before_wake")
+                    self.assertEqual(rows[-1]["delivered_outputs"], 3)
+                else:
+                    self.assertIsNone(broker[-1]["error"])
+                    self.assertEqual(producer[-1]["result"], "written")
+                    self.assertEqual(rows[-1]["delivered_outputs"], 4)
+                self.assertEqual(len((result / "authority.receipts").read_text().splitlines()),
+                                 rows[-1]["delivered_outputs"])
+                report = json.loads(subprocess.check_output([sys.executable,
+                    ROOT / "examples/ego_motion/replay_timing.py", result, "--sequence", "4"]))
+                self.assertEqual((report["source_gap_ms"], report["input_wait_ms"]), (1250, wait_ms))
+                self.assertEqual(report["producer"], producer[-1])
+                self.assertEqual(report["broker"], broker[-1])
+
+            broker_args.write_text("")
+            env.pop("SHADOW_COMPARISON_TIMING")
+            plain = root / "untraced"
+            run = subprocess.run([*command, relaxed, *workers, plain], env=env, capture_output=True,
+                                 text=True, timeout=10)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertCountEqual(broker_args.read_text().splitlines(), ["--replay-trace 4", "--config 14"])
+            self.assertFalse(records(plain / "producer.log", "replay_input_timing"))
+            self.assertFalse(records(plain / "broker.log", "application_input_timing"))
+
+
 if __name__ == "__main__":
     unittest.main()

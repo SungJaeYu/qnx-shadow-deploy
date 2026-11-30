@@ -1,5 +1,6 @@
 """Test decoded CAN mapping and a round trip through a real ROS 2 SQLite bag container."""
 import importlib.util
+import json
 import math
 from pathlib import Path
 import struct
@@ -41,6 +42,32 @@ class MotionInputs(unittest.TestCase):
             with path.open("a") as f:
                 f.write("100000,speed,3\n")
             self.assertNotEqual(convert(*args).returncode, 0)
+
+    def test_offline_gps_uses_valid_nearby_fixes_and_compares_same_samples(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "source-timestamps.ns").write_text("100000000\n200000000\n300000000\n")
+            gps = root / "gps.csv"
+            gps.write_text("65000,2,0,0,0,0,0,2.5\n94000,1,0,0,0,0,0,15\n"
+                           "200000,3,0,0,0,0,0,2\n300000,3,0,0,0,0,0,nan\n")
+            def result(speed, rate):
+                return {"payload_hex": struct.pack("<ddBI", speed, rate, 3, 0).hex()}
+            rows = [{"type": "meta", "contract_id": "ego-motion-v1"}]
+            for seq in range(1, 4):
+                rows.append({"type": "sample", "sequence": seq,
+                             "baseline": result(-2, 0.0), "baseline_check": "ok",
+                             "candidate": result(-3, 0.5) if seq != 1 else None,
+                             "candidate_check": "ok" if seq != 1 else "not_running"})
+            (root / "telemetry.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+            run = subprocess.run([sys.executable, EXAMPLE / "evaluate_nclt.py", root, gps], text=True, capture_output=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            report = json.loads(run.stdout)
+            self.assertEqual(report["baseline_vs_gps"]["count"], 2)
+            self.assertEqual(report["baseline_vs_gps"]["mae"], 0.25)
+            self.assertEqual(report["baseline_vs_gps_paired"], {"count": 1, "mae": 0, "rmse": 0})
+            self.assertEqual(report["candidate_vs_gps_paired"], {"count": 1, "mae": 1, "rmse": 1})
+            self.assertEqual(report["maximum_match_offset_ms"], 35)
+            self.assertEqual(report["candidate_minus_baseline_angular_rate"]["mae"], 0.5)
 
     @unittest.skipUnless(importlib.util.find_spec("rosbags"), "optional rosbags host dependency")
     def test_ros2_sqlite_bag(self):

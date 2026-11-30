@@ -21,7 +21,7 @@ std::uint64_t monotonic_ns() {
     return static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<std::uint64_t>(ts.tv_nsec);
 }
 // Clock origins differ on Darwin. Convert only the remaining interval between clocks.
-void wait_monotonic_until(std::uint64_t deadline_ns) {
+void wait_monotonic_until(std::uint64_t deadline_ns, const volatile std::sig_atomic_t* stop) {
 #ifdef __APPLE__
     static const auto scale = [] {
         mach_timebase_info_data_t info{};
@@ -30,7 +30,7 @@ void wait_monotonic_until(std::uint64_t deadline_ns) {
         return info;
     }();
 #endif
-    for (auto now = monotonic_ns(); now < deadline_ns; now = monotonic_ns()) {
+    for (auto now = monotonic_ns(); now < deadline_ns && (!stop || !*stop); now = monotonic_ns()) {
         const auto remaining = deadline_ns - now;
 #ifdef __APPLE__
         const auto interval = std::min<std::uint64_t>(remaining, 1'000'000'000);
@@ -38,7 +38,15 @@ void wait_monotonic_until(std::uint64_t deadline_ns) {
         const auto status = mach_wait_until(mach_absolute_time() + ticks);
         if (status != KERN_SUCCESS && status != KERN_ABORTED) throw std::runtime_error("mach_wait_until failed");
 #else
-        std::this_thread::sleep_for(std::chrono::nanoseconds(remaining));
+        if (stop) {
+            const auto interval = std::min<std::uint64_t>(remaining, 1'000'000'000);
+            const timespec wait{static_cast<time_t>(interval / 1'000'000'000),
+                                static_cast<long>(interval % 1'000'000'000)};
+            if (nanosleep(&wait, nullptr) != 0 && errno != EINTR)
+                throw std::runtime_error("replay nanosleep failed");
+        } else {
+            std::this_thread::sleep_for(std::chrono::nanoseconds(remaining));
+        }
 #endif
     }
 }

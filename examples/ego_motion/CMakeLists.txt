@@ -72,9 +72,9 @@ install(PROGRAMS compare.sh DESTINATION bin)
 install(PROGRAMS "${SHADOWDEPLOY_SOURCE}/examples/run_comparison.sh" DESTINATION share/shadowdeploy)
 shadow_target_platform(bundle_os bundle_arch)
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/bundle-platform.txt" CONTENT "${bundle_os}/${bundle_arch}\n")
-install(FILES profile.conf reference.csv "${CMAKE_CURRENT_BINARY_DIR}/bundle-platform.txt"
+install(FILES profile.conf profile-arrival-125.conf reference.csv "${CMAKE_CURRENT_BINARY_DIR}/bundle-platform.txt"
         DESTINATION share/shadowdeploy/ego_motion)
-install(PROGRAMS compare.py DESTINATION host)
+install(PROGRAMS compare.py evaluate_nclt.py replay_timing.py DESTINATION host)
 install(FILES motion-fields.json encode_trace.py stack_trace.py "${SHADOWDEPLOY_SOURCE}/tools/comparison_report.py"
         "${SHADOWDEPLOY_SOURCE}/tools/verify_output_receipts.py" "${SHADOWDEPLOY_SOURCE}/tools/verify_qnx_logs.py"
         DESTINATION host)

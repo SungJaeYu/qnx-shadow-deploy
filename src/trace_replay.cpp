@@ -14,10 +14,34 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 #include <unistd.h>
 
 namespace shadow {
 namespace {
+volatile std::sig_atomic_t replay_stopped = 0;
+void stop_replay(int) { replay_stopped = 1; }
+
+struct ReplayTiming {
+    std::uint64_t source_ns = 0, scheduled_ns = 0, wake_ns = 0, write_begin_ns = 0, write_end_ns = 0;
+    int write_errno = 0;
+    const char* result = "waiting";
+};
+struct ReplayTimings {
+    explicit ReplayTimings(bool enabled) { if (enabled) rows.reserve(input_timing_capacity); }
+    ~ReplayTimings() {
+        unsigned sequence = 0;
+        for (const auto& row : rows) {
+            std::clog << "{\"type\":\"replay_input_timing\",\"sequence\":" << ++sequence
+                      << ",\"source_ns\":" << row.source_ns << ",\"scheduled_ns\":" << row.scheduled_ns
+                      << ",\"wake_ns\":" << row.wake_ns << ",\"write_begin_ns\":" << row.write_begin_ns
+                      << ",\"write_end_ns\":" << row.write_end_ns << ",\"write_errno\":" << row.write_errno
+                      << ",\"result\":\"" << row.result << "\"}\n";
+        }
+        if (!rows.empty()) std::clog.flush();
+    }
+    std::vector<ReplayTiming> rows;
+};
 int nibble(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return 10 + c - 'a';
@@ -34,7 +58,7 @@ void await_broker(const char* path) {
 }
 } // namespace
 
-int replay_trace(const char* profile, const char* path, const char* ready_path) {
+int replay_trace(const char* profile, const char* path, const char* ready_path, bool timing) {
     const auto config = read_service_config(profile);
     const auto& app = config.contract.application;
     if (config.deployment != DeploymentMode::observe || app.id.empty())
@@ -73,9 +97,15 @@ int replay_trace(const char* profile, const char* path, const char* ready_path) 
         }
         throw std::invalid_argument("expected CSV header " + header);
     }
+    ReplayTimings timings(timing);
+    if (timing) {
+        std::signal(SIGTERM, stop_replay);
+        std::signal(SIGINT, stop_replay);
+        std::signal(SIGPIPE, SIG_IGN);
+    }
     std::uint64_t first = 0, previous = 0, origin = 0;
     unsigned count = 0;
-    while (read_line()) {
+    while ((!timing || !replay_stopped) && read_line()) {
         ++count;
         const auto error = [&](const char* why) {
             return std::invalid_argument("CSV row " + std::to_string(count + 1) + ": " + why);
@@ -116,22 +146,43 @@ int replay_trace(const char* profile, const char* path, const char* ready_path) 
             throw error("source interval out of range");
         if (!ready_path) continue;
         const auto acquired = origin + offset;
-        wait_monotonic_until(acquired);
-        const auto age_ns = monotonic_ns() - acquired;
-        if (age_ns >= config.contract.deadline_ns * 3 / 4)
+        ReplayTiming* measurement = nullptr;
+        if (timing && count <= input_timing_capacity) {
+            timings.rows.push_back({source_ns, acquired});
+            measurement = &timings.rows.back();
+        }
+        wait_monotonic_until(acquired, timing ? &replay_stopped : nullptr);
+        if (timing && replay_stopped) {
+            if (measurement) measurement->result = "stopped_before_wake";
+            break;
+        }
+        const auto wake = monotonic_ns();
+        if (measurement) measurement->wake_ns = wake;
+        const auto age_ns = wake - acquired;
+        if (!timing && age_ns >= config.contract.deadline_ns * 3 / 4)
             std::cerr << "replay wake after IPC cutoff: sequence=" << count << " age_ns=" << age_ns << '\n';
+        bool written;
         if (app.scalar()) {
             char record[192];
             const int length = std::snprintf(record, sizeof(record), "scalar %s %u %llu %.17g\n",
                 app.id.c_str(), count, static_cast<unsigned long long>(acquired), value);
-            if (length < 0 || static_cast<std::size_t>(length) >= sizeof(record) ||
-                !write_exact(STDOUT_FILENO, record, static_cast<std::size_t>(length)))
-                throw error("scalar pipe write failed");
-        } else if (shadow_application_write(STDOUT_FILENO, app.id.c_str(), count, acquired,
-                                            bytes.data(), app.input_size()) != 0) {
-            throw error("native pipe write failed");
+            if (length < 0 || static_cast<std::size_t>(length) >= sizeof(record))
+                throw error("scalar pipe record too large");
+            if (measurement) measurement->write_begin_ns = monotonic_ns();
+            written = write_exact(STDOUT_FILENO, record, static_cast<std::size_t>(length));
+        } else {
+            if (measurement) measurement->write_begin_ns = monotonic_ns();
+            written = shadow_application_write(STDOUT_FILENO, app.id.c_str(), count, acquired,
+                                               bytes.data(), app.input_size()) == 0;
         }
+        if (measurement) {
+            measurement->write_errno = written ? 0 : errno;
+            measurement->write_end_ns = monotonic_ns();
+            measurement->result = written ? "written" : "write_failed";
+        }
+        if (!written) throw error(app.scalar() ? "scalar pipe write failed" : "native pipe write failed");
     }
+    if (timing && replay_stopped) return 130;
     if (input.bad() || !count) throw std::invalid_argument("empty or unreadable CSV recording");
     if (!ready_path) std::cout << count << '\n';
     return 0;
