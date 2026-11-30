@@ -128,7 +128,7 @@ def run(build, profile, directory, manifest=None, durable=None, initialize=False
                         f"output_error={terminal.get('output_delivery_error')}", file=sys.stderr
                     )
                     producer_log.seek(0)
-                    for line in producer_log.readlines()[-4:]:
+                    for line in producer_log.readlines()[-6:]:
                         print(line.rstrip(), file=sys.stderr)
                     broker_log.seek(0)
                     diagnostics = [line for line in broker_log if '"type":"phase_timing"' not in line]

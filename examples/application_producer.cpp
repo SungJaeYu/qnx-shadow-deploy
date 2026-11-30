@@ -49,6 +49,11 @@ int main(int argc, char** argv) {
         }
         const auto sequence = i == invalid_at ? i + 1 : i;
         const auto acquired_ns = shadow::monotonic_ns();
+        if (report_timing) {
+            std::fprintf(stderr, "application_producer_timing sequence=%u wake_due_ns=%llu wake_ns=%llu\n",
+                         sequence, static_cast<unsigned long long>(qualification ? planned_ns : wake_due_ns),
+                         static_cast<unsigned long long>(acquired_ns));
+        }
         bool written;
         if (profile == "interlock") {
             const unsigned pattern = journal ? ((i - 1) / 10) % 4 : (i >= 5 && i <= 13 ? 2 : i);
@@ -68,11 +73,8 @@ int main(int argc, char** argv) {
         const int write_errno = errno;
         if (report_timing) {
             const auto write_return_ns = shadow::monotonic_ns();
-            std::fprintf(stderr, "application_producer_timing sequence=%u wake_due_ns=%llu wake_ns=%llu "
-                                 "write_return_ns=%llu written=%u write_errno=%d\n",
-                         sequence, static_cast<unsigned long long>(qualification ? planned_ns : wake_due_ns),
-                         static_cast<unsigned long long>(acquired_ns),
-                         static_cast<unsigned long long>(write_return_ns), written ? 1U : 0U,
+            std::fprintf(stderr, "application_producer_timing sequence=%u write_return_ns=%llu written=%u write_errno=%d\n",
+                         sequence, static_cast<unsigned long long>(write_return_ns), written ? 1U : 0U,
                          written ? 0 : write_errno);
         }
         if (journal && (std::fprintf(journal, "%u %u %llu %llu %u\n", i, sequence,
