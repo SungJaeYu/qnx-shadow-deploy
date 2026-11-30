@@ -37,16 +37,19 @@ class DeploymentHook(unittest.TestCase):
         return path
 
     def broker(self, stdout=None, control_stdin=False, *, period_ms=50, deadline_ms=40,
-               authority_fd=None, wait_for_ready=True):
-        command = [str(BUILD / "shadow-demo"), "--worker", str(BUILD / "shadow-worker"),
+               authority_fd=None, wait_for_ready=True, worker=BUILD / "shadow-worker", phase_log=None):
+        command = [str(BUILD / "shadow-demo"), "--worker", str(worker),
                    "--control-socket", str(self.endpoint), "--samples", "240", "--period-ms", str(period_ms),
                    "--deadline-ms", str(deadline_ms), "--qualify", "3", "--probation", "20"]
         if control_stdin:
             command += ["--control-stdin"]
         if authority_fd is not None:
             command += ["--output-fd", str(authority_fd)]
+        if phase_log is not None:
+            command += ["--phase-timing"]
         broker = subprocess.Popen(command, stdin=subprocess.PIPE if control_stdin else subprocess.DEVNULL,
                                   stdout=self.output if stdout is None else stdout,
+                                  stderr=phase_log,
                                   pass_fds=() if authority_fd is None else (authority_fd,))
         if broker.stdin:
             self.addCleanup(broker.stdin.close)
@@ -139,6 +142,9 @@ class DeploymentHook(unittest.TestCase):
         self.outcome(self.hook(self.root / "good.manifest"), 5, "unknown", None, "broker_unreachable", None)
 
     def test_full_stdout_pipe_does_not_block_local_deployment(self):
+        # A range reply that is still pending at incumbent selection earns no
+        # promotion credit. Give the real candidate time to reply first so
+        # this test measures telemetry backpressure instead of worker ordering.
         reader, writer = os.pipe()
         self.addCleanup(os.close, reader)
         self.addCleanup(os.close, writer)
@@ -152,12 +158,14 @@ class DeploymentHook(unittest.TestCase):
         os.set_blocking(writer, True)
         source, sink = os.pipe()
         baseline = []
+        last_receipt = {}
         replay_ready = threading.Event()
 
         def drain_authority():
             with os.fdopen(source) as stream:
                 for line in stream:
                     record = json.loads(line)
+                    last_receipt.update(sequence=record["sequence"], source=record["source"])
                     if record["source"] == "baseline" and len(baseline) < 4:
                         baseline.append(record["sequence"])
                         if len(baseline) == 4:
@@ -166,15 +174,24 @@ class DeploymentHook(unittest.TestCase):
         drain = threading.Thread(target=drain_authority, daemon=True)
         drain.start()
         self.addCleanup(drain.join, 3)
+        phase_path = self.root / "phase.log"
         try:
-            broker = self.broker(stdout=writer, authority_fd=sink, **LIFECYCLE_TIMING)
+            with phase_path.open("w") as phase_log:
+                broker = self.broker(stdout=writer, authority_fd=sink, worker=BUILD / "shadow-paced-incumbent",
+                                     phase_log=phase_log, **LIFECYCLE_TIMING)
         finally:
             os.close(sink)
-        self.assertTrue(replay_ready.wait(4), f"four baseline receipts not observed, broker exit={broker.poll()}")
-        self.assertEqual(baseline, [1, 2, 3, 4])
-        # The prefilled telemetry pipe remains unread while authority is drained.
-        self.outcome(self.hook(self.manifest("good.manifest"), LIFECYCLE_HOOK_TIMEOUT_MS), 0, "committed", 1,
-                     "probation_passed", "candidate")
+        try:
+            self.assertTrue(replay_ready.wait(4), "four baseline receipts not observed")
+            self.assertEqual(baseline, [1, 2, 3, 4])
+            # The prefilled telemetry pipe remains unread while authority is drained.
+            with self.hook(self.manifest("good.manifest"), LIFECYCLE_HOOK_TIMEOUT_MS) as process:
+                self.outcome(process, 0, "committed", 1, "probation_passed", "candidate")
+        except AssertionError as error:
+            status = broker.poll()
+            self.stop(broker)
+            diagnostics = "\n".join(phase_path.read_text().splitlines()[-2:])
+            self.fail(f"{error}\nlast authority receipt={last_receipt.copy()}, broker exit={status}\n{diagnostics}")
 
     def test_completed_preparation_rejection_reserves_generation_until_reported(self):
         broker = self.broker(control_stdin=True)

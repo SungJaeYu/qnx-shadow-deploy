@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CMAKE, BIN = sys.argv[1], Path(sys.argv[2]).resolve()
-sys.argv[1:] = []
+del sys.argv[1:3]
 
 
 def test_schedule(profile, period_ms, deadline_ms):
@@ -160,6 +160,39 @@ class FieldComparison(unittest.TestCase):
             self.assertEqual(json.loads(stdout.splitlines()[-1])["input_error"], "application_input_stale")
             self.assertEqual(receiver.read(), b"")
 
+    def test_failed_broker_bounds_drain_after_receiver_readiness(self):
+        profile = self.root / "stalled-receiver.conf"
+        settings = (ROOT / "examples/temperature/profile.conf").read_text().replace("continuous", "observe")
+        profile.write_text(test_schedule(settings, self.period_ms, self.period_ms - 25))
+        trace = self.root / "stalled-receiver.csv"
+        period_ns = self.period_ms * 1_000_000
+        trace.write_text("source_ns,enclosure_temperature[degC]\n"
+                         f"0,20\n{period_ns},20\n{2 * period_ns},20\n{8 * period_ns},20\n")
+
+        receiver = self.root / "stalled-receiver"
+        receiver.write_text(
+            f"#!{sys.executable}\n"
+            "import os, signal, sys, time\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "os.write(3, b'ready\\n')\n"
+            "os.close(3)\n"
+            "print(sys.stdin.readline(), end='', flush=True)\n"
+            "time.sleep(7)\n"
+        )
+        receiver.chmod(0o755)
+        capture = self.root / "stalled-receiver-capture"
+        run = subprocess.run(["sh", ROOT / "examples/run_comparison.sh", BIN / "shadow-demo",
+                              receiver, profile, BIN / "shadow-scalar-worker",
+                              BIN / "temperature.manifest", trace, capture],
+                             text=True, capture_output=True, timeout=12)
+        self.assertEqual(run.returncode, 5, run.stderr)
+        self.assertIn("Timed out draining comparison evidence", run.stderr)
+        self.assertFalse(list(capture.glob(".pipes.*")))
+        rows = [json.loads(line) for line in (capture / "telemetry.jsonl").read_text().splitlines()]
+        self.assertEqual(rows[-1]["input_error"], "application_input_timeout")
+        receipt = json.loads((capture / "authority.receipts").read_text())
+        self.assertEqual(receipt["sequence"], 1)
+
     def test_scalar_ingress_and_rejections(self):
         profile = self.root / "temperature.conf"
         settings = (ROOT / "examples/temperature/profile.conf").read_text().replace("continuous", "observe")
@@ -174,13 +207,95 @@ class FieldComparison(unittest.TestCase):
                         BIN / "temperature.manifest", trace, result], check=True, timeout=25)
         out = subprocess.check_output([sys.executable, self.kit / "host/comparison_report.py", result, "--json"])
         self.assertEqual(json.loads(out)["incumbent_receipts"], 20)
-        for data, error in [(header.replace("degC", "K")+"\n1,20\n", "header"),
-                            (header+"\n5,20\n4,20\n", "row 3"), (header+"\n1,nan\n", "finite")]:
+        manifest = self.root / "wrong.manifest"
+        incumbent = BIN / "shadow-scalar-worker"
+        original = (BIN / "temperature.manifest").read_text()
+        for key, value, reason in (
+            ("contract", "wrong-v1:enclosure_temperature:degC", "manifest_contract_mismatch"),
+            ("input_size", "7", "manifest_application_schema_mismatch"),
+            ("architecture", "other", "manifest_target_mismatch"),
+            ("executable", "./missing-worker", "manifest_executable_unavailable"),
+        ):
+            with self.subTest(key=key):
+                contents = original.replace("./shadow-scalar-candidate", str(incumbent))
+                manifest.write_text(re.sub(rf"(?m)^{key}=.*$", f"{key}={value}", contents))
+                rejected = self.root / f"rejected-{key}"
+                run = subprocess.run(["sh", ROOT / "examples/run_comparison.sh", BIN / "shadow-demo",
+                                      BIN / "shadow-receive-authority", profile, incumbent, manifest, trace, rejected],
+                                     text=True, capture_output=True, timeout=25)
+                self.assertEqual(run.returncode, 2, run.stderr)
+                self.assertIn(f"{manifest}: {reason}", run.stderr)
+                self.assertFalse(rejected.exists())
+
+        for data, error in [(header.replace("degC", "K")+"\n1,20\n", "unit mismatch"),
+                            (header.replace("enclosure_temperature", "pressure")+"\n1,20\n", "unknown field 'pressure'"),
+                            (header+"\n5,20\n4,20\n", "row 3: nonmonotonic source_ns"),
+                            (header+"\n-1,20\n", "row 2: expected unsigned source_ns"),
+                            (header+"\n1,nan\n", "finite")]:
             trace.write_text(data)
             run = subprocess.run([BIN / "shadow-demo", "--inspect-trace", profile, trace],
                                  text=True, capture_output=True)
             self.assertEqual(run.returncode, 2)
             self.assertIn(error, run.stderr)
+
+
+class ScalarApplicationComparison(unittest.TestCase):
+    def test_external_stateful_workers_and_application_contract(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            app = root / "pressure app"
+            shutil.copytree(ROOT / "examples/scalar_replay", app)
+            incumbent = root / "incumbent"
+            candidate = root / "candidate"
+            for build, targets in ((incumbent, ["pressure-incumbent", "shadow-demo", "shadow-receive-authority"]),
+                                   (candidate, ["pressure-candidate"])):
+                subprocess.run([CMAKE, "-S", app, "-B", build, f"-DSHADOWDEPLOY_SOURCE={ROOT}",
+                                "-DBUILD_TESTING=OFF"], check=True)
+                subprocess.run([CMAKE, "--build", build, "--parallel", "2", "--target", *targets], check=True)
+
+            profile, trace = app / "profile.conf", app / "recording.csv"
+            capture = root / "result folder"
+            run = ["sh", ROOT / "examples/run_comparison.sh", incumbent / "shadowdeploy/shadow-demo",
+                   incumbent / "shadowdeploy/shadow-receive-authority", profile, "pressure-incumbent",
+                   candidate / "pressure.manifest"]
+            subprocess.run([*run, trace, capture], cwd=incumbent, check=True, timeout=20)
+            report_command = [sys.executable, ROOT / "tools/comparison_report.py"]
+            report = json.loads(subprocess.check_output([*report_command, capture, "--json"]))
+            original = [int(row.split(",")[0]) for row in trace.read_text().splitlines()[1:]]
+            provenance = (capture / "source-timestamps.ns").read_text().splitlines()
+            self.assertEqual(list(map(int, provenance)), original)
+            self.assertEqual((report["contract"], report["verdict"]), ("coolant-pressure-v1", "eligible"))
+            self.assertEqual((report["delivery_status"], report["incumbent_receipts"]), ("pass", len(original)))
+            self.assertGreater(report["candidate_samples_observed"], 0)
+            self.assertGreater(report["max_decision_latency_ms"], 0)
+            self.assertGreaterEqual(report["max_acquisition_to_receipt_ms"], report["max_decision_latency_ms"])
+            receipts = [json.loads(row.split(" ", 1)[1])
+                        for row in (capture / "authority.receipts").read_text().splitlines()]
+            self.assertTrue(all(row["source"] == "baseline" and row["unit"] == "kPa" for row in receipts))
+            self.assertEqual([row["value"] for row in receipts[:2]], [210, 210.75])
+            self.assertEqual([row["rate_per_s"] for row in receipts[:2]], [0, 1.5])
+            telemetry = [json.loads(row) for row in (capture / "telemetry.jsonl").read_text().splitlines()]
+            samples = [row for row in telemetry if row["type"] == "sample"]
+            origin = samples[0]["acquired_ns"]
+            self.assertNotEqual(origin, original[0])
+            self.assertEqual([row["acquired_ns"] - origin for row in samples], [t - original[0] for t in original])
+            self.assertTrue(any((row.get("candidate") or {}).get("value") != row["baseline"]["value"]
+                                for row in samples if (row.get("candidate") or {}).get("value") is not None))
+
+            gapped = root / "gap.csv"
+            lines = trace.read_text().splitlines()
+            gapped.write_text("\n".join(lines[:4] + [f"{original[3] + 2_000_000_000},213"]) + "\n")
+            stopped = root / "gap"
+            failed = subprocess.run([*run, gapped, stopped], cwd=incumbent, capture_output=True, text=True, timeout=15)
+            self.assertEqual(failed.returncode, 5, failed.stderr)
+            report = subprocess.run([*report_command, stopped, "--json"], capture_output=True, text=True)
+            self.assertEqual(report.returncode, 2, report.stderr)
+            details = json.loads(report.stdout)
+            self.assertEqual(details["verdict"], "incomplete")
+            self.assertEqual(details["incumbent_receipts"], 3)
+            self.assertEqual(details["first_failure"]["sequence"], 4)
+            self.assertEqual(details["first_failure"]["reason"], "application_input_timeout")
+            self.assertEqual(details["first_failure"]["recording_source_ns"], original[3] + 2_000_000_000)
 
 
 if __name__ == "__main__":

@@ -33,10 +33,15 @@ def compare(rows, receipts):
     if complete and candidate == "eligible":
         check(bool(eligible), "eligible verdict without an eligibility event")
         check(samples[-1]["generation"] == eligible[-1]["generation"], "eligibility belongs to a previous candidate")
+    deadline_ns = rows[0]["deadline_ms"] * 1_000_000
+    max_decision_ms = max((s["decision_latency_ms"] for s in samples if "decision_latency_ms" in s), default=None)
+    max_receipt_ns = max((stamp - record["deadline_ns"] + deadline_ns for stamp, record in receipts), default=None)
     result = {
         "schema": 1, "verdict": candidate if complete else "incomplete",
         "broker_verdict": candidate, "incumbent": incumbent, "backend": rows[0].get("backend"),
         "contract": rows[0].get("contract_id"), "decision_deadline_ms": rows[0]["deadline_ms"],
+        "max_decision_latency_ms": max_decision_ms,
+        "max_acquisition_to_receipt_ms": max_receipt_ns / 1_000_000 if max_receipt_ns is not None else None,
         "eligible_sequences": [s["sequence"] for s in eligible],
         "candidate_samples_observed": sum(s.get("candidate") is not None and
                                           any(k in s["candidate"] for k in ("payload_hex", "value", "position"))
@@ -107,6 +112,10 @@ def describe(report):
         f'Candidate observations {report["candidate_samples_observed"]}. '
         f'Eligible at {report["eligible_sequences"]}. Skipped nominal slots {report["skipped_nominal_slots"]}.',
     ]
+    if report.get("max_decision_latency_ms") is not None:
+        lines.append(f'Maximum decision latency {report["max_decision_latency_ms"]:.3f} ms on the replay target.')
+    if report.get("max_acquisition_to_receipt_ms") is not None:
+        lines.append(f'Maximum acquisition-to-receiver latency {report["max_acquisition_to_receipt_ms"]:.3f} ms on the replay target.')
     if report.get("acquired_inputs") is not None:
         lines.append(f'Acquired {report["acquired_inputs"]} inputs. Planned: {report["requested_outputs"] if report["requested_outputs"] is not None else "open-ended"}.')
     if report.get("interrupted"):
