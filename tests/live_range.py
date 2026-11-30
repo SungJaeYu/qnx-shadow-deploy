@@ -46,7 +46,7 @@ class LiveRangeTest(unittest.TestCase):
                 os.close(input_read)
             os.close(output_write)
             with os.fdopen(input_write, "wb", buffering=0) as writer, os.fdopen(output_read, "rb") as output:
-                def consumed_prefix(cutoff_ns):
+                def consumed_fragment(cutoff_ns):
                     # This extra reader only observes queue depth and never
                     # consumes data. It masks EPIPE while held, so also check
                     # the child status before and during the bounded wait.
@@ -58,8 +58,8 @@ class LiveRangeTest(unittest.TestCase):
                             if consumed_ns < cutoff_ns and broker.poll() is None:
                                 return consumed_ns
                             break
-                        os.sched_yield()
-                    raise TimeoutError("broker exited or the prefix was not consumed before freshness cutoff")
+                        time.sleep(.001)
+                    raise TimeoutError("broker exited or the fragment was not consumed before the observation timeout")
 
                 try:
                     producer_failure = None
@@ -76,7 +76,7 @@ class LiveRangeTest(unittest.TestCase):
                         if producer_timing is None:
                             produce(writer)
                         else:
-                            produce(writer, consumed_prefix)
+                            produce(writer, consumed_fragment)
                     except (BrokenPipeError, TimeoutError) as error:
                         producer_failure = error
                     finally:
@@ -109,23 +109,30 @@ class LiveRangeTest(unittest.TestCase):
         acquired = []
         producer_timing = []
 
-        def produce(writer, consumed_prefix):
-            due_ns = monotonic_ns()
+        def produce(writer, consumed_fragment):
+            # The observer may wait across a release and receive interval.
+            prefix_timeout_ns = 3 * PERIOD_MS * 1_000_000
             for sequence, mm in enumerate((10250, 10275, 10300), 1):
-                while (remaining_ns := due_ns - monotonic_ns()) > 0:
-                    time.sleep(remaining_ns / 1e9)
+                # Queue only the record header. The broker reads it at its own
+                # release. Sample the acquisition clock before sending the
+                # timestamp fragment, then verify that it was read separately
+                # from the range value.
+                prefix = f"mm {sequence} ".encode()
+                timing = {"sequence": sequence, "prefix_start_ns": monotonic_ns()}
+                producer_timing.append(timing)
+                writer.write(prefix)
+                timing["prefix_written_ns"] = monotonic_ns()
+                timing["prefix_consumed_ns"] = consumed_fragment(timing["prefix_start_ns"] + prefix_timeout_ns)
                 stamp = monotonic_ns()
                 acquired.append(stamp)
-                timing = {"sequence": sequence, "due_ns": due_ns, "acquired_ns": stamp}
-                producer_timing.append(timing)
-                record = frame(sequence, stamp, mm)
-                writer.write(record[:10])
-                timing["prefix_written_ns"] = monotonic_ns()
+                timing["acquired_ns"] = stamp
+                timestamp = f"{stamp} ".encode()
+                writer.write(timestamp)
+                timing["timestamp_written_ns"] = monotonic_ns()
                 cutoff_ns = stamp + DEADLINE_MS * 750_000
-                timing["prefix_consumed_ns"] = consumed_prefix(cutoff_ns)
-                writer.write(record[10:])
+                timing["timestamp_consumed_ns"] = consumed_fragment(cutoff_ns)
+                writer.write(f"{mm}\n".encode())
                 timing["suffix_written_ns"] = monotonic_ns()
-                due_ns = stamp + PERIOD_MS * 1_000_000
 
         code, events, errors, _ = self.run_broker(produce, split=False, producer_timing=producer_timing)
         self.assertEqual(code, 0, errors)
