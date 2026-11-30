@@ -82,6 +82,8 @@ The bundled `reference.csv` contains 20 synthetic observations with constant 2 m
 
 The runner checks the bundle platform and the manifest for the executing target. It checks the receiver can start and runs bounded incumbent and candidate handshakes without sending samples. Use the SDK-matched target libraries, including the QNX loader `ldqnx-64.so.2` and the linked C/C++ runtimes. Where available, target `ldd` helps identify an unresolved dependency. The target needs `sh` and the `mkdir`, `mkfifo`, `cat`, `rm`, `rmdir` and `sleep` utilities on `PATH`. Put the capture on a writable filesystem that supports named pipes, such as a mounted QNX6 `/data` volume. Observation uses FIFOs and native worker IPC, so the trial has no control socket to configure.
 
+For a minimal QNX installation, set up missing utility names with the [target utility overlay](qualification.md#minimal-qnx-images). See the [relocated kit evidence](evidence/relocatable-motion-kit.md) for the completed reference captures and refused preflight cases.
+
 A target exit status of 0 means capture completed. Copy the entire capture directory to a separate host and run:
 
 ```sh
