@@ -40,6 +40,33 @@ python3 tools/verify_output_receipts.py temperature-results/telemetry.jsonl \
 
 These fixtures use an 80 ms period and 60 ms deadline. Measure the deployed application and choose limits on the target where it will run.
 
+## Compare a recording with two application builds
+
+Copy [the scalar replay example](../examples/scalar_replay) into a directory outside the ShadowDeploy checkout. It contains a CMake project, a stateful C++ pressure filter, a profile and a short synthetic recording. From the copied directory, set `SHADOWDEPLOY_SOURCE` to the absolute path of your checkout and build each worker in its own directory.
+
+```sh
+cmake -S . -B build-incumbent -DSHADOWDEPLOY_SOURCE="$SHADOWDEPLOY_SOURCE" -DBUILD_TESTING=OFF
+cmake --build build-incumbent --parallel 2 --target pressure-incumbent shadow-demo shadow-receive-authority
+cmake -S . -B build-candidate -DSHADOWDEPLOY_SOURCE="$SHADOWDEPLOY_SOURCE" -DBUILD_TESTING=OFF
+cmake --build build-candidate --parallel 2 --target pressure-candidate
+
+sh "$SHADOWDEPLOY_SOURCE/examples/run_comparison.sh" \
+  build-incumbent/shadowdeploy/shadow-demo build-incumbent/shadowdeploy/shadow-receive-authority \
+  profile.conf build-incumbent/pressure-incumbent build-candidate/pressure.manifest recording.csv capture
+python3 "$SHADOWDEPLOY_SOURCE/tools/comparison_report.py" capture
+python3 "$SHADOWDEPLOY_SOURCE/tools/comparison_report.py" capture --json > comparison.json
+```
+
+The runner accepts the incumbent executable and the candidate manifest generated beside its executable by `shadow_application_manifest`. Keep the manifest and that executable together when copying the build. The runner checks manifest protocol, target, contract, payload sizes and executable path against the service profile before starting either worker. It starts the local replay producer, broker and independent receiver using dedicated pipes. Use the runner and broker from the same checkout. Paths are relative to the current directory unless absolute. Keep all inputs unchanged until the run finishes. The runner opens the recording separately for validation, source timestamp capture and replay.
+
+The capture command returns 0 when the run finishes. The report returns 0 for an eligible candidate with verified on-time incumbent outputs, 1 for a verified candidate rejection, or 2 for insufficient, incomplete or invalid evidence. Open `comparison.json` in the Workbench to inspect the result. Choose a new capture directory for each run. Preserve the whole directory to retain broker telemetry, independent output receipts and source timestamps.
+
+To adapt the example, replace the filter function or build your own incumbent and candidate targets using the worker callback in `worker.cpp`. Change the contract ID consistently in the workers, profile and CMake manifest arguments. Set `quantity`, `unit`, the acceptance limits, period and deadline for your application. The example uses a 500 ms period and 475 ms decision deadline for a short host demonstration. Supply an unquoted two-column CSV header in the form `source_ns,quantity[unit]`. Use unsigned integer nanoseconds in strictly increasing order and finite values in the declared unit. The replay parser reports unknown fields and unit mismatches in the header and gives the row number for invalid or nonmonotonic times.
+
+The first sample starts at the target's monotonic time after the broker and receiver are ready. Each subsequent scheduled acquisition adds its original offset from the first source timestamp. Source timestamps are saved in `source-timestamps.ns`. A late producer wake consumes the deadline budget. The report counts skipped nominal slots and missing outputs separately. If a gap outlasts the broker's input wait, capture ends with an input error and the report names the first missing sequence. The reported maximum decision and acquisition-to-receiver latencies are measured on the replay target over the available observations.
+
+Use the same runner with a native adapter and the versioned `source_ns,payload_hex[CONTRACT_ID]` CSV mapping for structured records. The [field comparison guide](field-comparison.md) shows the mapping of speed and angular rate into `ego-motion-v1` and the measured KITTI-360 and NCLT trials.
+
 ## Scalar profiles
 
 Copy [the temperature profile](../examples/temperature/profile.conf) and set:

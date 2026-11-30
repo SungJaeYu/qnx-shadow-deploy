@@ -6,6 +6,9 @@ if [ "$#" -ne 7 ]; then
     exit 2
 fi
 broker=$1 receiver=$2 profile=$3 incumbent=$4 manifest=$5 trace=$6 result=$7
+case "$broker" in */*) ;; *) broker=./$broker ;; esac
+case "$receiver" in */*) ;; *) receiver=./$receiver ;; esac
+case "$incumbent" in */*) ;; *) incumbent=./$incumbent ;; esac
 for exe in "$broker" "$receiver" "$incumbent"; do
     [ -f "$exe" ] && [ -x "$exe" ] || { echo "Missing executable: $exe" >&2; exit 2; }
 done
@@ -16,10 +19,9 @@ for utility in awk mktemp mkfifo cat; do
     command -v "$utility" >/dev/null 2>&1 || { echo "Install missing target utility: $utility" >&2; exit 2; }
 done
 count=$("$broker" --inspect-trace "$profile" "$trace")
-stage=$(awk -F= '$1=="replay_samples" { print $2 }' "$manifest")
-case "$stage" in ''|*[!0-9]*) echo "Invalid replay_samples in $manifest" >&2; exit 2;; esac
-[ "$stage" -ge 1 ] && [ "$stage" -le 64 ] && [ "$stage" -lt "$count" ] ||
-    { echo "Need 1–64 replay samples and a longer trace" >&2; exit 2; }
+stage=$("$broker" --inspect-candidate "$profile" "$manifest")
+[ "$stage" -lt "$count" ] ||
+    { echo "Trace has $count samples. Supply more than the $stage replay samples in $manifest." >&2; exit 2; }
 mkdir "$result"
 # Preserve original timestamps independently of target-local acquisition deadlines.
 awk -F, 'NR>1 { print $1 }' "$trace" >"$result/source-timestamps.ns"
@@ -52,6 +54,11 @@ recorder=$!; children="$children $recorder"
 service=$!; children="$children $service"
 if wait "$service"; then :; else
     status=$?
+    if [ -f "$rt/ready" ]; then
+        # Read through EOF after a failed run so the report keeps all available evidence.
+        wait "$reader" || :
+        wait "$recorder" || :
+    fi
     cat "$result/producer.log" "$result/broker.log" >&2
     echo "Broker failed ($status). Capture: $result" >&2
     exit "$status"
