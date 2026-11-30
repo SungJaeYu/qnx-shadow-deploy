@@ -1,13 +1,15 @@
 """Exercise the real file picker and narrow-screen layout with the runner's ChromeDriver."""
 import functools
 import json
+import os
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from contextlib import closing
+from contextlib import closing, suppress
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -21,25 +23,35 @@ def main():
         driver_port = port.getsockname()[1]
     endpoint = f"http://127.0.0.1:{driver_port}"
 
-    def request(method, path, data=None):
+    def request(method, path, data=None, *, timeout=15):
         body = None if data is None else json.dumps(data).encode()
         req = Request(endpoint + path, data=body, method=method, headers={"Content-Type": "application/json"})
-        with urlopen(req, timeout=15) as response:
+        with urlopen(req, timeout=timeout) as response:
             return json.load(response)["value"]
 
     handler = functools.partial(SimpleHTTPRequestHandler, directory=ROOT / "web")
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, tempfile.TemporaryDirectory() as tmp:
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        driver = subprocess.Popen([sys.argv[1], f"--port={driver_port}"])
+        driver_log = Path(tmp) / "chromedriver.log"
+        with driver_log.open("w") as log:
+            driver = subprocess.Popen([sys.argv[1], f"--port={driver_port}", "--verbose"],
+                                      stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         try:
-            for _ in range(100):
+            ready_deadline = time.monotonic() + 5
+            while time.monotonic() < ready_deadline:
                 try:
-                    if request("GET", "/status")["ready"]:
+                    if request("GET", "/status", timeout=0.5)["ready"]:
                         break
                 except OSError:
-                    time.sleep(0.05)
+                    if driver.poll() is not None:
+                        raise RuntimeError(f"ChromeDriver exited with status {driver.returncode}")
+                time.sleep(0.05)
+            else:
+                raise RuntimeError("ChromeDriver did not become ready")
             caps = {"browserName": "chrome", "goog:chromeOptions": {
-                "binary": sys.argv[2], "args": ["--headless", "--no-sandbox", "--disable-dev-shm-usage"]}}
+                "binary": sys.argv[2],
+                "args": ["--headless", "--no-sandbox", "--disable-dev-shm-usage", "--remote-debugging-pipe",
+                         f"--user-data-dir={Path(tmp) / 'chrome-profile'}"]}}
             session = "/session/" + request("POST", "/session", {"capabilities": {"alwaysMatch": caps}})["sessionId"]
             try:
                 def command(path, data):
@@ -88,10 +100,21 @@ def main():
                 assert script("return document.querySelector('#sample-index').value") == "1"
             finally:
                 request("DELETE", session)
+        except Exception:
+            print("\n".join(driver_log.read_text(errors="replace").splitlines()[-25:]), file=sys.stderr)
+            raise
         finally:
-            driver.terminate()
-            driver.wait(timeout=10)
-            server.shutdown()
+            with suppress(ProcessLookupError):
+                os.killpg(driver.pid, signal.SIGTERM)
+            try:
+                with suppress(subprocess.TimeoutExpired):
+                    driver.wait(timeout=3)
+                # Chrome may outlive the driver if no WebDriver session was created.
+                with suppress(ProcessLookupError):
+                    os.killpg(driver.pid, signal.SIGKILL)
+                driver.wait(timeout=3)
+            finally:
+                server.shutdown()
 
 
 if __name__ == "__main__":

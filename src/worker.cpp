@@ -116,7 +116,7 @@ int main(int argc, char** argv) {
 #ifdef SHADOW_FIXTURE_REPLY_DELAY_MS
         // Let the deployment-hook test acquire its four readiness receipts first.
         if (sample.sequence > 4)
-            std::this_thread::sleep_for(std::chrono::milliseconds(SHADOW_FIXTURE_REPLY_DELAY_MS));
+            wait_monotonic_until(monotonic_ns() + SHADOW_FIXTURE_REPLY_DELAY_MS * 1'000'000ULL);
 #endif
 #ifdef __QNXNTO__
         // A timed-out caller can make MsgReply fail; the supervisor retires that child.
