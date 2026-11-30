@@ -12,6 +12,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.request import Request, urlopen
 
+from comparison_reasons import capture, cli_report
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -80,6 +82,26 @@ def main():
                         "backend": "host-posix-pipes", "input_size": 21, "output_size": 21, "deadline_ms": 65,
                         "field_rules": json.loads((ROOT / "examples/ego_motion/motion-fields.json").read_bytes())}
                 sample = dict(report["first_failure"], type="sample", phase="rejected")
+                for case, verdict, reason in (("clean", "eligible", None),
+                                              ("residual", "rejected", "measurement residual exceeded"),
+                                              ("missing", "incomplete", "receiver receipt missing"),
+                                              ("unavailable", "incomplete", "receipt evidence unavailable")):
+                    directory = Path(tmp) / case
+                    capture(directory, case)
+                    result = cli_report(directory, "--json")
+                    report = json.loads(result.stdout)
+                    generated = directory / "comparison.json"
+                    generated.write_text(result.stdout)
+                    upload(generated, "Comparison report loaded")
+                    assert script("return document.querySelector('#comparison-verdict').textContent") == verdict
+                    first = report["first_failure"]
+                    if first:
+                        body = script("return document.querySelector('#decision-summary').textContent")
+                        location = "unavailable" if first["sequence"] is None else first["sequence"]
+                        assert f"Sequence {location}" in body and reason in body
+                        detail = script("return document.querySelector('#sample-detail').textContent")
+                        assert all(line in detail for line in first["details"])
+                    assert script("return document.documentElement.scrollWidth <= innerWidth")
                 raw = Path(tmp) / "telemetry.jsonl"
                 raw.write_text("\n".join(map(json.dumps, [meta, sample])))
                 upload(raw, "Native recording loaded")

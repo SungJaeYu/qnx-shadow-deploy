@@ -18,6 +18,10 @@ python3 motion-kit/host/compare.py motion.csv capture
 
 Open `capture/comparison.json` in the Workbench under **Run evidence**. The host command prints the same verdict, writes the report and preserves the broker recording and independent receiver log in `capture/raw/`. Use a new directory for each run. Existing results are preserved. Exit codes are 0 for eligible, 1 for rejected and 2 for incomplete, insufficient or invalid evidence. A missing receiver record prevents a passing verdict.
 
+The host CLI and Workbench read the same versioned report. The report identifies the earliest confirmed failure sequence across input, candidate and delivery events. If two failures share a sequence, the independent delivery failure takes precedence. A short comparison can end with insufficient evidence and an unavailable failure sequence. The report keeps processed and planned inputs, valid candidate observations, and independent receipt evidence distinct. An absent receipt file means receipt evidence is unavailable. A missing receipt on a confirmed broker write is a delivery failure. The capture's source clock, the target's acquisition and decision times, and independent receiver times carry separate labels.
+
+For a scalar residual failure the report shows the source measurement, candidate or incumbent value, absolute residual, limit, unit and required consecutive violation count. It reports the observed streak only when the recorded samples establish the complete streak. Missing telemetry or unseen replay history can leave the count unavailable. Candidate IPC cutoffs, stale input and receiver deadlines have separate reasons. For a late independent receipt the report includes the value or payload the receiver got and its receipt time.
+
 To inspect individual samples, open `telemetry.jsonl` in the same file picker. The native recording view opens at the first failure or eligibility event and shows input, incumbent and candidate fields for the selected sample. Independent delivery requires the receiver log. Capture-only instructions for a QNX target are below.
 
 ## Import measured data

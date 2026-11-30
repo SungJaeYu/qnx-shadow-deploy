@@ -144,6 +144,9 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/output_delivery.py $<TARGET_FILE:shadow-demo>
       $<TARGET_FILE:shadow-worker>)
     set_tests_properties(output-delivery PROPERTIES TIMEOUT 30)
+    add_test(NAME comparison-reasons COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/comparison_reasons.py)
+    set_tests_properties(comparison-reasons PROPERTIES TIMEOUT 15)
     add_test(NAME qualification-receipts COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/qualification_receipts.py)
     set_tests_properties(qualification-receipts PROPERTIES TIMEOUT 15)
