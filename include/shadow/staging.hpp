@@ -1,8 +1,11 @@
 #pragma once
 #include "shadow/policy.hpp"
 #include "shadow/process.hpp"
+#include <functional>
+#include <future>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace shadow {
@@ -32,6 +35,22 @@ struct StoredArtifact {
     WorkerArguments arguments{};
 };
 class DeploymentState;
+
+// One prestarted staging thread. The broker submits at most one job at a time.
+class StagingExecutor {
+public:
+    using ThreadLauncher = std::thread (*)(std::function<void()>);
+    static std::unique_ptr<StagingExecutor> try_start(ThreadLauncher launch = nullptr);
+
+    ~StagingExecutor();
+    // Called by the broker. Returns an invalid future when the slot is busy.
+    std::future<void> submit(std::function<void()> task);
+
+private:
+    explicit StagingExecutor(ThreadLauncher launch);
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 struct StagingStatus {
     bool done = false;
     int pid = -1;
@@ -51,13 +70,15 @@ class CandidateStager {
 public:
     CandidateStager(std::string manifest, std::vector<ServiceSample> history, Contract contract,
                     WorkerLaunch launch = WorkerLaunch::standard,
-                    unsigned generation = 0, const DeploymentState* state = nullptr);
+                    unsigned generation = 0, const DeploymentState* state = nullptr,
+                    StagingExecutor* executor = nullptr);
     ~CandidateStager();
     CandidateStager(const CandidateStager&) = delete;
     CandidateStager& operator=(const CandidateStager&) = delete;
     void enqueue(const ServiceSample& sample);
     void cancel();
     StagingStatus status() const;
+    bool try_status(StagingStatus& status) const;
     PreparedCandidate take_if_ready(std::uint64_t through_sequence);
 private:
     struct Impl;

@@ -1,6 +1,7 @@
 #include "shadow/staging.hpp"
 #include "shadow/deployment_state.hpp"
 #include <algorithm>
+#include <atomic>
 #include "shadow/io.hpp"
 #include <cerrno>
 #include <condition_variable>
@@ -11,6 +12,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <sys/stat.h>
+#include <system_error>
 #include <thread>
 #include <unistd.h>
 
@@ -140,6 +142,93 @@ CandidateManifest read_manifest(const std::string& path, const ApplicationContra
     return result;
 }
 
+struct StagingExecutor::Impl {
+    struct Job {
+        std::function<void()> task;
+        std::promise<void> completion;
+    };
+    static_assert(std::atomic<Job*>::is_always_lock_free);
+    std::atomic<Job*> slot{nullptr};
+    int read_fd = -1, write_fd = -1;
+    std::thread thread;
+
+    ~Impl() {
+        // Closing the notification writer lets the thread finish any submitted
+        // job, then observe EOF. Keep the reader valid until that thread exits.
+        if (write_fd >= 0) ::close(write_fd);
+        if (thread.joinable()) thread.join();
+        if (read_fd >= 0) ::close(read_fd);
+    }
+
+    void run() {
+        for (;;) {
+            char notification;
+            ssize_t received;
+            do { received = ::read(read_fd, &notification, 1); } while (received < 0 && errno == EINTR);
+            if (received != 1) return;
+            std::unique_ptr<Job> job(slot.load(std::memory_order_acquire));
+            std::exception_ptr error;
+            try { job->task(); }
+            catch (...) { error = std::current_exception(); }
+            auto completion = std::move(job->completion);
+            job.reset();
+            // A caller that observes completion can submit the next job.
+            slot.store(nullptr, std::memory_order_release);
+            if (error) completion.set_exception(error);
+            else completion.set_value();
+        }
+    }
+};
+
+StagingExecutor::StagingExecutor(ThreadLauncher launch) : impl_(std::make_unique<Impl>()) {
+    int endpoints[2];
+    if (::pipe(endpoints) != 0)
+        throw std::system_error(errno, std::generic_category());
+    impl_->read_fd = endpoints[0];
+    impl_->write_fd = endpoints[1];
+    for (auto* endpoint : {&impl_->read_fd, &impl_->write_fd}) {
+        // Preserve closed standard descriptors, especially the control input.
+        if (*endpoint <= STDERR_FILENO) {
+            const auto moved = ::fcntl(*endpoint, F_DUPFD, STDERR_FILENO + 1);
+            if (moved == -1) throw std::system_error(errno, std::generic_category());
+            ::close(*endpoint);
+            *endpoint = moved;
+        }
+        if (::fcntl(*endpoint, F_SETFD, FD_CLOEXEC) == -1)
+            throw std::system_error(errno, std::generic_category());
+    }
+    if (::fcntl(impl_->write_fd, F_SETFL, O_NONBLOCK) == -1)
+        throw std::system_error(errno, std::generic_category());
+    auto run = [impl = impl_.get()] { impl->run(); };
+    impl_->thread = launch ? launch(run) : std::thread(run);
+}
+
+std::unique_ptr<StagingExecutor> StagingExecutor::try_start(ThreadLauncher launch) {
+    try { return std::unique_ptr<StagingExecutor>(new StagingExecutor(launch)); }
+    catch (const std::system_error&) { return nullptr; }
+    catch (const std::bad_alloc&) { return nullptr; }
+}
+
+StagingExecutor::~StagingExecutor() = default;
+
+std::future<void> StagingExecutor::submit(std::function<void()> task) {
+    if (impl_->slot.load(std::memory_order_acquire)) return {};
+    auto job = std::make_unique<Impl::Job>();
+    job->task = std::move(task);
+    auto completion = job->completion.get_future();
+    impl_->slot.store(job.release(), std::memory_order_release);
+
+    const char notification = 0;
+    ssize_t written;
+    do { written = ::write(impl_->write_fd, &notification, 1); } while (written < 0 && errno == EINTR);
+    if (written != 1) {
+        const auto error = errno;
+        delete impl_->slot.exchange(nullptr, std::memory_order_acq_rel);
+        throw std::system_error(error, std::generic_category());
+    }
+    return completion;
+}
+
 struct CandidateStager::Impl {
     mutable std::mutex mutex;
     std::condition_variable cv;
@@ -152,6 +241,14 @@ struct CandidateStager::Impl {
     bool stopping = false, busy = true, transferred = false;
     std::uint64_t enqueued = 0;
     std::thread thread;
+    std::future<void> completion;
+
+    StagingStatus snapshot() const {
+        auto status = state;
+        if (status.done && completion.valid())
+            status.done = completion.wait_for(std::chrono::nanoseconds::zero()) == std::future_status::ready;
+        return status;
+    }
 
     void run(const std::string& path, const std::vector<ServiceSample>& history, const Contract& contract,
              WorkerLaunch launch, unsigned generation, const DeploymentState* store) {
@@ -232,15 +329,24 @@ struct CandidateStager::Impl {
     }
 };
 CandidateStager::CandidateStager(std::string manifest, std::vector<ServiceSample> history, Contract contract,
-                                 WorkerLaunch launch, unsigned generation, const DeploymentState* store)
+                                 WorkerLaunch launch, unsigned generation, const DeploymentState* store,
+                                 StagingExecutor* executor)
     : impl_(std::make_unique<Impl>()) {
     if (!history.empty()) impl_->enqueued = history.back().sequence;
-    impl_->thread = std::thread([this, manifest = std::move(manifest), history = std::move(history), contract, launch, generation, store] {
+    auto run = [this, manifest = std::move(manifest), history = std::move(history), contract, launch, generation, store] {
         impl_->run(manifest, history, contract, launch, generation, store);
-    });
+    };
+    if (executor) {
+        impl_->completion = executor->submit(std::move(run));
+        if (!impl_->completion.valid())
+            throw std::system_error(std::make_error_code(std::errc::device_or_resource_busy));
+    } else {
+        impl_->thread = std::thread(std::move(run));
+    }
 }
 CandidateStager::~CandidateStager() {
     cancel();
+    if (impl_->completion.valid()) impl_->completion.wait();
     if (impl_->thread.joinable()) impl_->thread.join();
 }
 void CandidateStager::enqueue(const ServiceSample& sample) {
@@ -257,7 +363,14 @@ void CandidateStager::cancel() {
     impl_->stopping = true; impl_->cv.notify_one();
 }
 StagingStatus CandidateStager::status() const {
-    std::lock_guard<std::mutex> lock(impl_->mutex); return impl_->state;
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->snapshot();
+}
+bool CandidateStager::try_status(StagingStatus& status) const {
+    std::unique_lock<std::mutex> lock(impl_->mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return false;
+    status = impl_->snapshot();
+    return true;
 }
 PreparedCandidate CandidateStager::take_if_ready(std::uint64_t through_sequence) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
