@@ -75,7 +75,8 @@ set --
 if [ "${SHADOW_COMPARISON_TIMING:-}" = 1 ]; then
     set -- --input-timing
 fi
-"$broker" --replay-trace "$profile" "$trace" "$rt/ready" "$@" >"$rt/input" 2>"$result/producer.log" &
+# Some target shells expand an unset quoted "$@" to one empty argument.
+"$broker" --replay-trace "$profile" "$trace" "$rt/ready" ${1+"$@"} >"$rt/input" 2>"$result/producer.log" &
 producer=$!; children="$producer"
 "$receiver" --ready-fd 3 <"$rt/output" 3>"$rt/reader-ready" >"$result/authority.receipts" &
 reader=$!; children="$children $reader"
@@ -88,7 +89,7 @@ reader=$!; children="$children $reader"
 ) <"$rt/telemetry" >"$result/telemetry.jsonl" &
 recorder=$!; children="$children $recorder"
 "$broker" --config "$profile" --worker "$incumbent" --candidate-manifest "$manifest" --stage-at "$stage" \
-    --samples "$count" --application-fd 3 --output-fd 4 "$@" 3<"$rt/input" 4>"$rt/output" >"$rt/telemetry" 2>"$result/broker.log" &
+    --samples "$count" --application-fd 3 --output-fd 4 ${1+"$@"} 3<"$rt/input" 4>"$rt/output" >"$rt/telemetry" 2>"$result/broker.log" &
 service=$!; children="$children $service"
 if wait "$service"; then :; else
     status=$?

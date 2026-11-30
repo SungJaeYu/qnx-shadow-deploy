@@ -390,14 +390,26 @@ class ReplayInputTiming(unittest.TestCase):
             def records(path, kind):
                 return [json.loads(line) for line in path.read_text().splitlines() if kind in line]
 
-            env = dict(os.environ, SHADOW_COMPARISON_TIMING="1")
+            broker_args = root / "broker-args"
+            wrapper = root / "broker"
+            wrapper.write_text('''#!/bin/sh
+case "$1" in
+    --replay-trace|--config) printf '%s %s\\n' "$1" "$#" >> "$BROKER_ARGS" ;;
+esac
+exec "$REAL_BROKER" "$@"
+''')
+            wrapper.chmod(0o755)
+            env = dict(os.environ, SHADOW_COMPARISON_TIMING="1", BROKER_ARGS=str(broker_args),
+                       REAL_BROKER=str(BIN / "shadow-demo"))
+            command = ["sh", ROOT / "examples/run_comparison.sh", wrapper, BIN / "shadow-receive-authority"]
+            workers = [BIN / "shadow-scalar-worker", BIN / "temperature.manifest", trace]
             for profile, expected_status, wait_ms in ((strict, 5, 500), (relaxed, 0, 900)):
                 result = root / profile.stem
-                run = subprocess.run(["sh", ROOT / "examples/run_comparison.sh", BIN / "shadow-demo",
-                                      BIN / "shadow-receive-authority", profile, BIN / "shadow-scalar-worker",
-                                      BIN / "temperature.manifest", trace, result], env=env,
-                                     capture_output=True, text=True, timeout=10)
+                broker_args.write_text("")
+                run = subprocess.run([*command, profile, *workers, result], env=env, capture_output=True,
+                                     text=True, timeout=10)
                 self.assertEqual(run.returncode, expected_status, run.stderr)
+                self.assertCountEqual(broker_args.read_text().splitlines(), ["--replay-trace 5", "--config 15"])
                 rows = [json.loads(line) for line in (result / "telemetry.jsonl").read_text().splitlines()]
                 producer = records(result / "producer.log", "replay_input_timing")
                 broker = records(result / "broker.log", "application_input_timing")
@@ -433,6 +445,16 @@ class ReplayInputTiming(unittest.TestCase):
                 self.assertEqual((report["source_gap_ms"], report["input_wait_ms"]), (1250, wait_ms))
                 self.assertEqual(report["producer"], producer[-1])
                 self.assertEqual(report["broker"], broker[-1])
+
+            broker_args.write_text("")
+            env.pop("SHADOW_COMPARISON_TIMING")
+            plain = root / "untraced"
+            run = subprocess.run([*command, relaxed, *workers, plain], env=env, capture_output=True,
+                                 text=True, timeout=10)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertCountEqual(broker_args.read_text().splitlines(), ["--replay-trace 4", "--config 14"])
+            self.assertFalse(records(plain / "producer.log", "replay_input_timing"))
+            self.assertFalse(records(plain / "broker.log", "application_input_timing"))
 
 
 if __name__ == "__main__":
