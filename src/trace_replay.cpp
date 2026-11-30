@@ -13,7 +13,9 @@
 #include <locale>
 #include <sstream>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
+#include <time.h>
 #include <vector>
 #include <unistd.h>
 
@@ -21,6 +23,23 @@ namespace shadow {
 namespace {
 volatile std::sig_atomic_t replay_stopped = 0;
 void stop_replay(int) { replay_stopped = 1; }
+
+void wait_for_acquisition(std::uint64_t acquired_ns) {
+#ifdef __APPLE__
+    wait_monotonic_until(acquired_ns, &replay_stopped);
+#else
+    // Limit the cancellation race between checking the flag and starting the sleep.
+    constexpr std::uint64_t max_sleep_ns = 250'000'000;
+    constexpr std::uint64_t second_ns = 1'000'000'000;
+    for (auto now = monotonic_ns(); now < acquired_ns && !replay_stopped; now = monotonic_ns()) {
+        const auto target = acquired_ns - now > max_sleep_ns ? now + max_sleep_ns : acquired_ns;
+        const timespec deadline{static_cast<time_t>(target / second_ns), static_cast<long>(target % second_ns)};
+        const auto status = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline, nullptr);
+        if (status && status != EINTR)
+            throw std::system_error(status, std::generic_category(), "replay clock_nanosleep");
+    }
+#endif
+}
 
 struct ReplayTiming {
     std::uint64_t source_ns = 0, scheduled_ns = 0, wake_ns = 0, write_begin_ns = 0, write_end_ns = 0;
@@ -151,7 +170,7 @@ int replay_trace(const char* profile, const char* path, const char* ready_path, 
             timings.rows.push_back({source_ns, acquired});
             measurement = &timings.rows.back();
         }
-        wait_monotonic_until(acquired, timing ? &replay_stopped : nullptr);
+        wait_for_acquisition(acquired);
         if (timing && replay_stopped) {
             if (measurement) measurement->result = "stopped_before_wake";
             break;
