@@ -27,7 +27,10 @@ def paired_timing(directory, sequence):
             raise ValueError("specify --sequence for a capture without an input error")
         sequence = summary["acquired_inputs"] + 1
     producer = find_record(directory / "producer.log", "replay_input_timing", sequence)
-    broker = find_record(directory / "broker.log", "broker_input_timing", sequence)
+    broker_log = directory / "broker.log"
+    broker = find_record(broker_log, "application_input_timing", sequence)
+    if broker is None:
+        broker = find_record(broker_log, "broker_input_timing", sequence)
     source_ns = previous = None
     with (directory / "source-timestamps.ns").open(encoding="ascii") as stream:
         for index, line in enumerate(stream, start=1):
@@ -50,7 +53,7 @@ def paired_timing(directory, sequence):
         "broker": broker,
     }
     if producer and broker:
-        expiry = broker["wait_expiry_ns"]
+        expiry = broker.get("receive_deadline_ns", broker.get("wait_expiry_ns"))
         result.update(scheduled_minus_expiry_ms=(producer["scheduled_ns"] - expiry) / 1e6,
                       wake_minus_expiry_ms=(producer["wake_ns"] - expiry) / 1e6 if producer["wake_ns"] else None,
                       write_end_minus_expiry_ms=(producer["write_end_ns"] - expiry) / 1e6 if producer["write_end_ns"] else None)

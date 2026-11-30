@@ -8,7 +8,7 @@ public:
     LiveApplicationInput(int fd, const Contract& contract);
     const char* receive(std::uint64_t sequence, std::uint64_t wait_deadline_ns,
                         std::uint64_t ipc_budget_ns, ServiceSample& sample,
-                        std::uint64_t* frame_completed_ns = nullptr);
+                        std::uint64_t* frame_completed_ns = nullptr, std::uint64_t* admission_ns = nullptr);
 private:
     const Contract& contract_;
     LiveRangeInput pipe_;

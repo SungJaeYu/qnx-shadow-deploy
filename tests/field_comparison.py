@@ -400,29 +400,30 @@ class ReplayInputTiming(unittest.TestCase):
                 self.assertEqual(run.returncode, expected_status, run.stderr)
                 rows = [json.loads(line) for line in (result / "telemetry.jsonl").read_text().splitlines()]
                 producer = records(result / "producer.log", "replay_input_timing")
-                broker = records(result / "broker.log", "broker_input_timing")
+                broker = records(result / "broker.log", "application_input_timing")
                 self.assertEqual([row["source_ns"] for row in producer], source_times)
                 self.assertEqual([row["sequence"] for row in broker], [1, 2, 3, 4])
                 self.assertEqual((rows[0]["period_ms"], rows[0]["deadline_ms"], rows[0]["ipc_budget_ms"],
                                   rows[0]["input_wait_ms"], rows[0]["first_input_wait_ms"]),
                                  (500, 475, 356.25, wait_ms, 1000))
-                self.assertEqual(broker[0]["wait_expiry_ns"] - broker[0]["wait_begin_ns"], 1_000_000_000)
-                self.assertEqual(broker[-1]["wait_expiry_ns"] - broker[-1]["wait_begin_ns"], wait_ms * 1_000_000)
+                self.assertEqual(broker[0]["receive_deadline_ns"] - broker[0]["receive_start_ns"], 1_000_000_000)
+                self.assertEqual(broker[-1]["receive_deadline_ns"] - broker[-1]["receive_start_ns"], wait_ms * 1_000_000)
                 for sent, received in zip(producer[:3], broker[:3]):
                     self.assertEqual(sent["result"], "written")
                     self.assertLessEqual(sent["scheduled_ns"], sent["wake_ns"])
                     self.assertLessEqual(sent["wake_ns"], sent["write_begin_ns"])
                     self.assertLessEqual(sent["write_begin_ns"], received["frame_completed_ns"])
-                    self.assertLessEqual(received["frame_completed_ns"], received["returned_ns"])
+                    self.assertLessEqual(received["frame_completed_ns"], received["admission_ns"])
+                    self.assertLessEqual(received["admission_ns"], received["receive_return_ns"])
                     self.assertEqual(received["acquired_ns"], sent["scheduled_ns"])
                 if expected_status:
-                    self.assertEqual(broker[-1]["result"], "application_input_timeout")
+                    self.assertEqual(broker[-1]["error"], "application_input_timeout")
                     self.assertIsNone(broker[-1]["frame_completed_ns"])
-                    self.assertLess(broker[-1]["wait_expiry_ns"], producer[-1]["scheduled_ns"])
+                    self.assertLess(broker[-1]["receive_deadline_ns"], producer[-1]["scheduled_ns"])
                     self.assertEqual(producer[-1]["result"], "stopped_before_wake")
                     self.assertEqual(rows[-1]["delivered_outputs"], 3)
                 else:
-                    self.assertEqual(broker[-1]["result"], "accepted")
+                    self.assertIsNone(broker[-1]["error"])
                     self.assertEqual(producer[-1]["result"], "written")
                     self.assertEqual(rows[-1]["delivered_outputs"], 4)
                 self.assertEqual(len((result / "authority.receipts").read_text().splitlines()),
@@ -431,6 +432,7 @@ class ReplayInputTiming(unittest.TestCase):
                     ROOT / "examples/ego_motion/replay_timing.py", result, "--sequence", "4"]))
                 self.assertEqual((report["source_gap_ms"], report["input_wait_ms"]), (1250, wait_ms))
                 self.assertEqual(report["producer"], producer[-1])
+                self.assertEqual(report["broker"], broker[-1])
 
 
 if __name__ == "__main__":

@@ -19,7 +19,7 @@ LiveApplicationInput::LiveApplicationInput(int fd, const Contract& contract)
 
 const char* LiveApplicationInput::receive(std::uint64_t sequence, std::uint64_t wait_deadline_ns,
                                          std::uint64_t ipc_budget_ns, ServiceSample& sample,
-                                         std::uint64_t* frame_completed_ns) {
+                                         std::uint64_t* frame_completed_ns, std::uint64_t* admission_ns) {
     const auto& app = contract_.application;
     sample.header.version = application_protocol_version;
     if (app.native) {
@@ -68,6 +68,7 @@ const char* LiveApplicationInput::receive(std::uint64_t sequence, std::uint64_t 
     if (sample.sequence != sequence) return "application_input_sequence";
     if (sample.acquired_ns <= last_acquired_ns_) return "application_input_timestamp_order";
     const auto now = monotonic_ns();
+    if (admission_ns) *admission_ns = now;
     if (sample.acquired_ns > now) return "application_input_future";
     if (now - sample.acquired_ns >= ipc_budget_ns) return "application_input_stale";
     if (!accepts_input(sample, contract_)) return "application_input_rejected";

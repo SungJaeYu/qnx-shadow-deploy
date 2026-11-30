@@ -94,6 +94,9 @@ if wait "$service"; then :; else
     status=$?
     children="$producer $reader $recorder"
     if [ -f "$rt/ready" ]; then
+        if [ "$#" -gt 0 ]; then
+            kill "$producer" 2>/dev/null || :
+        fi
         # Let both consumers drain through EOF within a single shared window.
         # Keep only outstanding children in the cleanup list as they finish.
         for remaining in 2 1 0; do
@@ -118,7 +121,6 @@ if wait "$service"; then :; else
     fi
     if [ "$#" -gt 0 ]; then
         if [ -f "$rt/ready" ]; then
-            kill "$producer" 2>/dev/null || :
             wait "$producer" 2>/dev/null || :
             children=''
         fi

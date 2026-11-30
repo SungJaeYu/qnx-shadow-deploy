@@ -276,7 +276,18 @@ struct WorkerPhaseTiming {
     std::uint64_t retirement_start_ns = 0;
     std::uint64_t retirement_end_ns = 0;
 };
+struct ApplicationInputTiming {
+    std::uint64_t scheduled_release_ns = 0;
+    std::uint64_t receive_start_ns = 0;
+    std::uint64_t receive_deadline_ns = 0;
+    std::uint64_t frame_completed_ns = 0;
+    std::uint64_t admission_ns = 0;
+    std::uint64_t receive_return_ns = 0;
+    std::uint64_t acquired_ns = 0;
+    const char* error = nullptr;
+};
 struct PhaseTiming {
+    ApplicationInputTiming input;
     std::uint64_t acquired_ns = 0;
     std::uint64_t ipc_deadline_ns = 0;
     std::uint64_t selected_ns = 0;
@@ -286,23 +297,24 @@ struct PhaseTiming {
     WorkerPhaseTiming baseline;
     WorkerPhaseTiming candidate;
 };
-struct InputWaitTiming {
-    std::uint64_t begin_ns = 0, expiry_ns = 0, frame_completed_ns = 0, returned_ns = 0, acquired_ns = 0;
-    const char* result = nullptr;
-};
 void timestamp(const char* key, std::uint64_t ns) {
     std::clog << ",\"" << key << "\":";
     if (ns) std::clog << ns;
     else std::clog << "null";
 }
-void emit_input_wait_timing(const InputWaitTiming& row, unsigned sequence) {
-    std::clog << "{\"type\":\"broker_input_timing\",\"sequence\":" << sequence;
-    timestamp("wait_begin_ns", row.begin_ns);
-    timestamp("wait_expiry_ns", row.expiry_ns);
-    timestamp("frame_completed_ns", row.frame_completed_ns);
-    timestamp("returned_ns", row.returned_ns);
-    timestamp("acquired_ns", row.acquired_ns);
-    std::clog << ",\"result\":\"" << row.result << "\"}\n";
+void emit_application_input_timing(const ApplicationInputTiming& timing, unsigned sequence) {
+    std::clog << "{\"type\":\"application_input_timing\",\"sequence\":" << sequence;
+    timestamp("scheduled_release_ns", timing.scheduled_release_ns);
+    timestamp("receive_start_ns", timing.receive_start_ns);
+    timestamp("receive_deadline_ns", timing.receive_deadline_ns);
+    timestamp("frame_completed_ns", timing.frame_completed_ns);
+    timestamp("admission_ns", timing.admission_ns);
+    timestamp("receive_return_ns", timing.receive_return_ns);
+    timestamp("acquired_ns", timing.acquired_ns);
+    std::clog << ",\"error\":";
+    if (timing.error) std::clog << '"' << timing.error << '"';
+    else std::clog << "null";
+    std::clog << "}\n";
 }
 void worker_phase_timing(const WorkerPhaseTiming& timing) {
     const auto& exchange = timing.exchange;
@@ -773,8 +785,8 @@ int main(int argc, char** argv) {
         contract.qualification_samples = qualify; contract.probation_samples = probation;
         const std::uint64_t observation_wait_ns = config.observation_input_wait_ms
             ? static_cast<std::uint64_t>(config.observation_input_wait_ms) * 1000000 : contract.period_ns;
-        std::vector<InputWaitTiming> input_waits;
-        if (input_timing) input_waits.reserve(input_timing_capacity);
+        std::vector<ApplicationInputTiming> input_records(input_timing && !phase_timing ?
+            (until_stopped ? input_timing_capacity : std::min(samples, input_timing_capacity)) : 0);
         const bool live = control_stdin || !manifest.empty() || !control_socket.empty();
         if (live && scenario_set) throw std::invalid_argument("Live deployment and scenario modes are separate");
         if (!manifest.empty() && (!stage_at || (!until_stopped && stage_at >= samples)))
@@ -1084,18 +1096,26 @@ int main(int argc, char** argv) {
             }
             ServiceSample sample{};
             const auto ipc_budget_ns = contract.deadline_ns * 3 / 4;
+            auto* const phase = i <= phase_records.size() ? &phase_records[i - 1] : nullptr;
             if (external_input) {
                 const auto wait_ns = application_input && i == 1 ? std::uint64_t{1'000'000'000} : observation_wait_ns;
-                const auto wait_begin = monotonic_ns();
-                const auto wait_deadline = wait_begin + wait_ns;
-                std::uint64_t frame_completed_ns = 0;
-                const bool measure_wait = input_timing && i <= input_timing_capacity;
+                const auto receive_start = monotonic_ns();
+                const auto wait_deadline = receive_start + wait_ns;
+                auto* timing = phase && application_input ? &phase->input : nullptr;
+                if (i <= input_records.size()) timing = &input_records[i - 1];
+                if (timing) {
+                    timing->scheduled_release_ns = next_release;
+                    timing->receive_start_ns = receive_start;
+                    timing->receive_deadline_ns = wait_deadline;
+                }
                 input_error = range_input ? range_input->receive(i, wait_deadline, ipc_budget_ns, sample) :
                     application_input->receive(i, wait_deadline, ipc_budget_ns, sample,
-                                               measure_wait ? &frame_completed_ns : nullptr);
-                if (measure_wait) {
-                    input_waits.push_back({wait_begin, wait_deadline, frame_completed_ns, monotonic_ns(), sample.acquired_ns,
-                                           interrupted ? "interrupted" : input_error ? input_error : "accepted"});
+                                               timing ? &timing->frame_completed_ns : nullptr,
+                                               timing ? &timing->admission_ns : nullptr);
+                if (timing) {
+                    timing->receive_return_ns = monotonic_ns();
+                    timing->acquired_ns = sample.acquired_ns;
+                    timing->error = input_error;
                 }
                 if (interrupted) { input_error = nullptr; break; }
                 if (input_error) {
@@ -1129,7 +1149,6 @@ int main(int argc, char** argv) {
             const auto deadline = sample.acquired_ns + contract.deadline_ns;
             // Reserve a quarter of the decision budget for validation and selection.
             const auto ipc_deadline = sample.acquired_ns + ipc_budget_ns;
-            auto* const phase = i <= phase_records.size() ? &phase_records[i - 1] : nullptr;
             auto* const baseline_timing = phase ? &phase->baseline : nullptr;
             auto* const candidate_timing = phase ? &phase->candidate : nullptr;
             if (phase) {
@@ -1423,10 +1442,13 @@ int main(int argc, char** argv) {
         }
         if (telemetry.dropped) std::cerr << "shadow-demo: telemetry_records_dropped=" +
                                             std::to_string(telemetry.dropped) + "\n";
-        for (unsigned i = 0; i < phase_records.size() && i < continuity.acquired; ++i)
-            emit_phase_timing(phase_records[i], i + 1);
-        for (unsigned i = 0; i < input_waits.size(); ++i)
-            emit_input_wait_timing(input_waits[i], i + 1);
+        for (unsigned i = 0; i < phase_records.size(); ++i) {
+            const auto& phase = phase_records[i];
+            if (phase.input.receive_start_ns) emit_application_input_timing(phase.input, i + 1);
+            if (i < continuity.acquired) emit_phase_timing(phase, i + 1);
+        }
+        for (unsigned i = 0; i < input_records.size() && input_records[i].receive_start_ns; ++i)
+            emit_application_input_timing(input_records[i], i + 1);
         if (phase_timing || input_timing) std::clog.flush();
         if (delivery_error) return 4;
         if (input_error) {
