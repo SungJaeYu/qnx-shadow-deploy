@@ -18,12 +18,13 @@ LiveApplicationInput::LiveApplicationInput(int fd, const Contract& contract)
     : contract_(contract), pipe_(fd, "--application-fd") {}
 
 const char* LiveApplicationInput::receive(std::uint64_t sequence, std::uint64_t wait_deadline_ns,
-                                         std::uint64_t ipc_budget_ns, ServiceSample& sample) {
+                                         std::uint64_t ipc_budget_ns, ServiceSample& sample,
+                                         std::uint64_t* frame_completed_ns) {
     const auto& app = contract_.application;
     sample.header.version = application_protocol_version;
     if (app.native) {
         ApplicationInputRecord record{};
-        const auto result = read_until(pipe_.fd(), &record, sizeof(record), wait_deadline_ns);
+        const auto result = read_until(pipe_.fd(), &record, sizeof(record), wait_deadline_ns, frame_completed_ns);
         if (result != IoResult::ok) return result == IoResult::timeout ?
             "application_input_timeout" : "application_input_disconnected";
         ApplicationHello expected{};
@@ -40,7 +41,10 @@ const char* LiveApplicationInput::receive(std::uint64_t sequence, std::uint64_t 
         std::string line;
         for (;;) {
             char byte = 0;
-            const auto result = read_until(pipe_.fd(), &byte, 1, wait_deadline_ns);
+            std::uint64_t byte_completed_ns = 0;
+            const auto result = read_until(pipe_.fd(), &byte, 1, wait_deadline_ns,
+                                           frame_completed_ns ? &byte_completed_ns : nullptr);
+            if (frame_completed_ns && byte == '\n') *frame_completed_ns = byte_completed_ns;
             if (result != IoResult::ok) return result == IoResult::timeout ?
                 "application_input_timeout" : "application_input_disconnected";
             if (byte == '\n') break;

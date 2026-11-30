@@ -93,6 +93,7 @@ ServiceConfig read_service_config(const std::string& path) {
         try {
             if (key == "period_ms") contract.period_ns = positive_integer(value, 1000) * 1000000ULL;
             else if (key == "deadline_ms") contract.deadline_ns = positive_integer(value, 999) * 1000000ULL;
+            else if (key == "observation_input_wait_ms") config.observation_input_wait_ms = positive_integer(value, 1000);
             else if (key == "qualification_samples") contract.qualification_samples = positive_integer(value, 1000000);
             else if (key == "probation_samples") contract.probation_samples = positive_integer(value, 1000000);
             else if (key == "residual_allowance_m") contract.residual_allowance_m = allowance_m(value);
@@ -173,6 +174,8 @@ ServiceConfig read_service_config(const std::string& path) {
     if ((config.deployment == DeploymentMode::durable) != !config.state_directory.empty())
         throw std::invalid_argument("state_directory is required only for durable deployment");
     contract.observe_only = config.deployment == DeploymentMode::observe;
+    if (config.observation_input_wait_ms && (!contract.observe_only || !has_application))
+        throw std::invalid_argument("observation_input_wait_ms requires deployment=observe and an application contract");
     return config;
 }
 } // namespace shadow

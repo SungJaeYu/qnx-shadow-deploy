@@ -286,10 +286,23 @@ struct PhaseTiming {
     WorkerPhaseTiming baseline;
     WorkerPhaseTiming candidate;
 };
+struct InputWaitTiming {
+    std::uint64_t begin_ns = 0, expiry_ns = 0, frame_completed_ns = 0, returned_ns = 0, acquired_ns = 0;
+    const char* result = nullptr;
+};
 void timestamp(const char* key, std::uint64_t ns) {
     std::clog << ",\"" << key << "\":";
     if (ns) std::clog << ns;
     else std::clog << "null";
+}
+void emit_input_wait_timing(const InputWaitTiming& row, unsigned sequence) {
+    std::clog << "{\"type\":\"broker_input_timing\",\"sequence\":" << sequence;
+    timestamp("wait_begin_ns", row.begin_ns);
+    timestamp("wait_expiry_ns", row.expiry_ns);
+    timestamp("frame_completed_ns", row.frame_completed_ns);
+    timestamp("returned_ns", row.returned_ns);
+    timestamp("acquired_ns", row.acquired_ns);
+    std::clog << ",\"result\":\"" << row.result << "\"}\n";
 }
 void worker_phase_timing(const WorkerPhaseTiming& timing) {
     const auto& exchange = timing.exchange;
@@ -629,8 +642,9 @@ int main(int argc, char** argv) {
             }
             return 0;
         }
-        if (argc == 5 && std::string_view(argv[1]) == "--replay-trace")
-            return replay_trace(argv[2], argv[3], argv[4]);
+        if ((argc == 5 || (argc == 6 && std::string_view(argv[5]) == "--input-timing")) &&
+            std::string_view(argv[1]) == "--replay-trace")
+            return replay_trace(argv[2], argv[3], argv[4], argc == 6);
 #if defined(__QNXNTO__) && defined(__x86_64__)
         if (argc > 1 && std::string_view(argv[1]) == qnx_candidate_exec_option) {
             if (argc != 5) throw std::invalid_argument("Invalid QNX candidate launcher arguments");
@@ -639,6 +653,7 @@ int main(int argc, char** argv) {
 #endif
         std::string worker = "./build/shadow-worker", scenario = "rollback";
         std::string manifest, trace_path, control_socket, config_path;
+        bool input_timing = false;
         bool control_stdin = false, scenario_set = false, phase_timing = false;
         bool no_telemetry = false, qnx_guest_profile = false, initialize_state = false;
         int output_fd = -1, live_range_fd = -1, application_fd = -1;
@@ -659,6 +674,7 @@ int main(int argc, char** argv) {
                              "  [--candidate-manifest PATH --stage-at N] [--control-stdin] [--control-socket PATH]\n"
                              "  [--output-fd FD [--no-telemetry]] (dedicated pipe writer)\n"
                              "  [--qnx-guest-profile] (16 MiB virtual address space per candidate)\n"
+                             "  [--input-timing] (observation input waits, up to 4096 attempts on stderr)\n"
                              "  [--phase-timing] (up to 4096 samples on stderr after the run)\n"
                              "  [--sensor-trace PATH] (one integer millimetre value per sample)\n"
                              "  [--live-range-fd FD] (dedicated pipe reader for live millimetre records)\n"
@@ -675,6 +691,7 @@ int main(int argc, char** argv) {
             if (option == "--qnx-guest-profile") { qnx_guest_profile = true; continue; }
             if (option == "--no-telemetry") { no_telemetry = true; continue; }
             if (option == "--until-stopped") { until_stopped = true; continue; }
+            if (option == "--input-timing") { input_timing = true; continue; }
             if (option == "--phase-timing") { phase_timing = true; continue; }
             if (option == "--control-stdin") { control_stdin = true; continue; }
             if (i + 1 >= argc) throw std::invalid_argument("Missing option value");
@@ -743,6 +760,8 @@ int main(int argc, char** argv) {
         if (!app.id.empty() && (!split_output || !rolling || qnx_guest_profile ||
                                live_range_fd != -1 || !trace_path.empty()))
             throw std::invalid_argument("application profiles require rolling deployment, --output-fd and application input");
+        if (input_timing && (!observe || application_fd == -1))
+            throw std::invalid_argument("--input-timing requires observation-mode application input");
         const unsigned period_ms = period_override.value_or(contract.period_ns / 1000000);
         const unsigned deadline_ms = deadline_override.value_or(contract.deadline_ns / 1000000);
         const unsigned qualify = qualify_override.value_or(contract.qualification_samples);
@@ -752,6 +771,10 @@ int main(int argc, char** argv) {
         contract.deadline_ns = static_cast<std::uint64_t>(deadline_ms) * 1000000;
         contract.period_ns = static_cast<std::uint64_t>(period_ms) * 1000000;
         contract.qualification_samples = qualify; contract.probation_samples = probation;
+        const std::uint64_t observation_wait_ns = config.observation_input_wait_ms
+            ? static_cast<std::uint64_t>(config.observation_input_wait_ms) * 1000000 : contract.period_ns;
+        std::vector<InputWaitTiming> input_waits;
+        if (input_timing) input_waits.reserve(input_timing_capacity);
         const bool live = control_stdin || !manifest.empty() || !control_socket.empty();
         if (live && scenario_set) throw std::invalid_argument("Live deployment and scenario modes are separate");
         if (!manifest.empty() && (!stage_at || (!until_stopped && stage_at >= samples)))
@@ -947,6 +970,10 @@ int main(int argc, char** argv) {
                 << ",\"residual_excess_samples\":" << contract.residual_excess_samples;
         }
         out << ",\"producer_run_id\":\"" << producer_run_id << "\"";
+        if (observe && application_input) {
+            out << ",\"input_wait_ms\":" << observation_wait_ns / 1000000
+                << ",\"first_input_wait_ms\":1000";
+        }
         if (until_stopped) out << ",\"run_until_stopped\":true";
         out << ",\"requested_inputs\":" << requested_json
             << ",\"release_policy\":\"" << (external_input ? "acquisition-relative" : "guarded-fixed-grid") << '\"';
@@ -1058,11 +1085,18 @@ int main(int argc, char** argv) {
             ServiceSample sample{};
             const auto ipc_budget_ns = contract.deadline_ns * 3 / 4;
             if (external_input) {
-                const auto wait_ns = application_input && i == 1 ? std::uint64_t{1'000'000'000} :
-                    contract.period_ns;
-                const auto wait_deadline = monotonic_ns() + wait_ns;
+                const auto wait_ns = application_input && i == 1 ? std::uint64_t{1'000'000'000} : observation_wait_ns;
+                const auto wait_begin = monotonic_ns();
+                const auto wait_deadline = wait_begin + wait_ns;
+                std::uint64_t frame_completed_ns = 0;
+                const bool measure_wait = input_timing && i <= input_timing_capacity;
                 input_error = range_input ? range_input->receive(i, wait_deadline, ipc_budget_ns, sample) :
-                    application_input->receive(i, wait_deadline, ipc_budget_ns, sample);
+                    application_input->receive(i, wait_deadline, ipc_budget_ns, sample,
+                                               measure_wait ? &frame_completed_ns : nullptr);
+                if (measure_wait) {
+                    input_waits.push_back({wait_begin, wait_deadline, frame_completed_ns, monotonic_ns(), sample.acquired_ns,
+                                           interrupted ? "interrupted" : input_error ? input_error : "accepted"});
+                }
                 if (interrupted) { input_error = nullptr; break; }
                 if (input_error) {
                     supervisor.stop_output(input_error);
@@ -1391,7 +1425,9 @@ int main(int argc, char** argv) {
                                             std::to_string(telemetry.dropped) + "\n";
         for (unsigned i = 0; i < phase_records.size() && i < continuity.acquired; ++i)
             emit_phase_timing(phase_records[i], i + 1);
-        if (phase_timing) std::clog.flush();
+        for (unsigned i = 0; i < input_waits.size(); ++i)
+            emit_input_wait_timing(input_waits[i], i + 1);
+        if (phase_timing || input_timing) std::clog.flush();
         if (delivery_error) return 4;
         if (input_error) {
             std::cerr << "shadow-demo: " << input_error << " expected_sequence=" << continuity.acquired + 1 << '\n';

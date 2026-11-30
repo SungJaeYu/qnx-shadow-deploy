@@ -71,7 +71,11 @@ source_times() {
 source_times <"$trace" >"$result/source-timestamps.ns" ||
     { echo "Cannot save source timestamps under $result. Check the input and available storage." >&2; exit 2; }
 capturing=1
-"$broker" --replay-trace "$profile" "$trace" "$rt/ready" >"$rt/input" 2>"$result/producer.log" &
+set --
+if [ "${SHADOW_COMPARISON_TIMING:-}" = 1 ]; then
+    set -- --input-timing
+fi
+"$broker" --replay-trace "$profile" "$trace" "$rt/ready" "$@" >"$rt/input" 2>"$result/producer.log" &
 producer=$!; children="$producer"
 "$receiver" --ready-fd 3 <"$rt/output" 3>"$rt/reader-ready" >"$result/authority.receipts" &
 reader=$!; children="$children $reader"
@@ -84,7 +88,7 @@ reader=$!; children="$children $reader"
 ) <"$rt/telemetry" >"$result/telemetry.jsonl" &
 recorder=$!; children="$children $recorder"
 "$broker" --config "$profile" --worker "$incumbent" --candidate-manifest "$manifest" --stage-at "$stage" \
-    --samples "$count" --application-fd 3 --output-fd 4 3<"$rt/input" 4>"$rt/output" >"$rt/telemetry" 2>"$result/broker.log" &
+    --samples "$count" --application-fd 3 --output-fd 4 "$@" 3<"$rt/input" 4>"$rt/output" >"$rt/telemetry" 2>"$result/broker.log" &
 service=$!; children="$children $service"
 if wait "$service"; then :; else
     status=$?
@@ -96,7 +100,16 @@ if wait "$service"; then :; else
         wait "$recorder" || :
         children="$producer"
     fi
-    cat "$result/producer.log" "$result/broker.log" >&2
+    if [ "$#" -gt 0 ]; then
+        if [ -f "$rt/ready" ]; then
+            kill "$producer" 2>/dev/null || :
+            wait "$producer" 2>/dev/null || :
+            children=''
+        fi
+        echo "Timing saved in $result/producer.log and $result/broker.log." >&2
+    else
+        cat "$result/producer.log" "$result/broker.log" >&2
+    fi
     echo "Broker failed ($status). Capture: $result" >&2
     exit "$status"
 fi
