@@ -91,6 +91,21 @@ In the separate 125 ms arrival-only guest run, the write ended 21.955 ms before 
 
 The complete-run maximum GPS match offset was 48.253 ms. Incumbent–candidate agreement over the 54 valid pairs in the complete runs had 0.0133 m/s speed MAE and 0.0459 rad/s upward angular-rate MAE. The GPS member's SHA-256 is `4495c3aa2f597ff51335194d207d5e25ff5bf74af62ce1c17807a74a8d766553`. The available reference supports speed-magnitude evaluation on these windows. Broader improvement and independent angular-rate accuracy remain open. The evidence here covers controlled recordings on host and QNX/QEMU. Physical Pi and live integrations require their own results.
 
+## GCP-hosted QNX/QEMU strict replay
+
+The QNX guest executables built from `1282997` replayed the pinned inputs above with a 100 ms nominal period, 100 ms inter-record arrival wait, 65 ms decision deadline and 48.75 ms IPC freshness cutoff. An axis regression capture counts as complete when it reports the expected rejection at sequence 20 and delivers all 60 incumbent outputs. Across the two groups and one additional guarded diagnostic smoke run, the independent receiver verified all 852 acquired incumbent outputs on time in 19 captures.
+
+| Diagnostic mode and runner | Clean KITTI-360 | Clean NCLT | Reversed-axis KITTI-360 |
+| --- | --- | --- | --- |
+| Enabled, original runner | 3/3 eligible | 2/3 eligible, one input timeout at 27 | 3/3 rejected at 20 |
+| Disabled, guarded runner on a separate boot | 2/3 eligible, one stale input at 6 | 0/3 eligible, two stale inputs at 6 and one input timeout at 27 | 2/3 rejected at 20, one stale input at 6 |
+
+Nine additional disabled attempts with the original runner stopped before capture. The target shell rejected the unset quoted optional arguments with `set -u`. Guarding the optional arguments let the same executables start. The physical Pi's QNX 8.0.0 shell also reproduced the nounset error and accepted the guarded expression in isolation. These shell probes measure process setup.
+
+The instrumented timeout at sequence 27 followed a 199.573 ms source interval. Relative to the broker's wait expiry, the scheduled acquisition was −0.953 ms, producer wake −0.255 ms, write entry −0.243 ms, write return +0.151 ms, full-frame completion +0.310 ms and broker receive return +0.404 ms. The independent receiver verified all 26 acquired incumbent outputs on time of 60 planned observations. The joined trace establishes that the producer attempted the packet and the complete frame arrived after the strict wait in this run.
+
+The enabled producer uses an interruptible `nanosleep` loop and retains wake and write timestamps. The disabled producer uses `std::this_thread::sleep_for`. This changes how the producer waits even though the requested source schedule and broker budgets are the same. The uninstrumented attempts also ran on a separate boot and have no paired journal. The groups support the recorded outcomes and the causal boundary in the joined trace. Earlier Linux, macOS-hosted QEMU and uninstrumented guest captures remain separate observations.
+
 ## Reproduce the rejection
 
 Generate `car.csv` using the [trial guide](../field-comparison.md). The regression worker deliberately reverses the angular axis beginning at sequence 20. It builds as a replacement application candidate.
