@@ -34,6 +34,28 @@ A separate scheduler trace placed the lean producer in READY 1.042 ms after its 
 
 Archive SHA-256 digests are `5428eba65cf8888da74d3a2676f0d98333ab3da2a4a43c3a21f76245036926fb` and `dc5b88b5a7b0d3639bcce5948af0f42ac360e776feaa8e8b39604c1ee68f3c83`.
 
+## Exact published common-wait comparison
+
+The exact published common-wait revision `8049141` and its parent `345ea1d` completed 17 of 18 runs each in a separate GCP matrix with the diagnostics variable unset, explicitly off, and explicitly on. Both incomplete runs were sequence 27 NCLT timeouts after 26 inputs. The independent generation-zero incumbent received 2,092 of 2,092 acquired outputs within their 65 ms decision deadlines. Acquired packet bytes and source intervals matched the original recordings. In a separate preserved harness attempt, the parent producer woke 0.082 ms and completed the frame 0.645 ms after expiry. Its common-wait counterpart woke 0.084 ms before expiry and completed the frame 0.520 ms after expiry.
+
+The exact common-wait matrix archives have SHA-256 digests `0b7adaebd52266f415101249151340ddd8f268d2eb9059b09b925aeec70d8c5e` and `e1e0920684cff967c717653150e854d9691879054ee57488ec0e7a474baecc35`.
+
 ## Production source wait
 
 On QNX, recorded replay requests a 50 µs timeout tolerance on the producer thread for the final absolute acquisition wait. The producer restores the previous thread tolerance before continuing and rechecks the monotonic target before emitting a record. When the timer facility or ability is unavailable, replay falls back to the ordinary absolute wait. Readiness polling and intermediate cancellation checks use their existing timing. The FIFO write, signal dispositions, wire format, recording timestamps, and broker deadlines are unchanged by the timer change. See the [QNX timer API](https://qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/t/timertimeout.html).
+
+The tested production revision was `be78c133750cba1b6e005364664724a7cc9ec9ab`, paired with its direct parent `8049141` in one interleaved QNX 8.0.0 x86-64 guest boot on GCP/QEMU TCG with two vCPUs and 1 GiB. Both revisions and worker variants were rebuilt with SDP 8.0.6 from detached checkouts. All 24 runs used prestarted staging and the original profile.
+
+| Diagnostic setting | Ordinary NCLT eligible | Production NCLT eligible | Ordinary on-time incumbent receipts | Production on-time incumbent receipts |
+| --- | ---: | ---: | ---: | ---: |
+| Unset | 1/2 | 2/2 | 206/206 | 240/240 |
+| Explicit off | 2/2 | 2/2 | 240/240 | 240/240 |
+| On | 0/2 | 2/2 | 172/172 | 240/240 |
+
+Both revisions qualified in all three KITTI stock runs and rejected the reversed-axis candidate at sequence 20 in all three axis runs. The production revision completed all 12 expected outcomes, versus 9 of 12 for the ordinary control. It admitted all 720 original records and the independent receiver collected all 720 generation-zero incumbent outputs before their decision deadlines. Each ordinary failure was an NCLT sequence 27 complete-frame timeout. Each admitted 26 of 60 inputs, delivered 26 on-time independent incumbent receipts, and ended with 34 unacquired inputs. Every admitted packet matched its source bytes and timestamp intervals. All traced writes entered at or after the original source-acquisition target.
+
+In the two traced NCLT pairs, source-target-to-wake median fell from 1.171 to 0.376 ms. The control completed the frame 0.368 and 0.441 ms after expiry. The production revision completed it 0.644 and 0.250 ms before expiry. Separate native observations confirmed the requested 50 µs tolerance and restoration of both 0 ns and 125,000 ns priors. A denied-ability run observed EPERM and emitted both expected packets with exact original spacing using the ordinary wait. Native SIGINT and SIGTERM controls each interrupted the timed sleep, restored the tolerance, and exited 130 after one frame. Two intentionally late attempts still failed the broker's arrival deadline after 26 on-time outputs.
+
+A different diagnostic timer revision, `acf1b17`, retained two strict NCLT timeouts. In one traced timeout the writer returned 0.160 ms before expiry and the broker completed the frame 0.016 ms after it. Two untraced absolute-wait control runs from that campaign also reported stale input with prestarted staging, at sequences 2 and 6. Those cases had no paired producer timing. The production run characterizes one guest boot. The physical Pi still has the recorded original sequence 27 timeout and has no measurement for the production timer revision.
+
+The production campaign archive SHA-256 is `be37273e0720e575542f04aaaea0a18d44522bed04a4431954a1e6f09f94d265`.
