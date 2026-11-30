@@ -41,7 +41,7 @@ class ObserveComparison(unittest.TestCase):
         path.write_text("".join(f"{key}={value}\n" for key, value in fields.items()))
         return path
 
-    def observe(self, count, respond, expected_status=0, *, until_stopped=False):
+    def observe(self, count, respond, expected_status=0, *, until_stopped=False, drop_copies=None):
         input_rd, input_wr = os.pipe()
         output_rd, output_wr = os.pipe()
         receipt_path = self.root / "authority.receipts"
@@ -57,7 +57,10 @@ class ObserveComparison(unittest.TestCase):
                 sample = 22.0 + sequence * 0.01
                 operational.append((sequence, sample))
                 try:
-                    os.write(input_wr, f"scalar enclosure-temp-v1 {sequence} {stamp} {sample:.2f}\n".encode("ascii"))
+                    if drop_copies is not None and drop_copies.is_set():
+                        missing_copies.append(sequence)
+                    else:
+                        os.write(input_wr, f"scalar enclosure-temp-v1 {sequence} {stamp} {sample:.2f}\n".encode("ascii"))
                 except (BrokenPipeError, BlockingIOError):
                     missing_copies.append(sequence)
                 if sequence < count and stop_source.wait(self.period_ms / 1000):
@@ -110,7 +113,7 @@ class ObserveComparison(unittest.TestCase):
         receipts = [row for _, row in read_receipts(receipt_path)]
         self.assertEqual(rows[0]["deployment"], "observe")
         self.assertEqual(rows[-1]["delivered_outputs"], len(receipts))
-        self.assertEqual(report["delivery_status"], "pass")
+        self.assertEqual(report["delivery_status"], "fail" if expected_status == 5 else "pass")
         self.assertEqual(report["incumbent_receipts"], len(receipts))
         self.assertEqual([entry[0] for entry in operational], list(range(1, count + 1)))
         self.assertEqual([(r["sequence"], r["value"]) for r in receipts],
@@ -181,6 +184,27 @@ class ObserveComparison(unittest.TestCase):
         self.assertIn("Broker received a stop signal.", report["lines"])
         self.assertEqual(report["incumbent_receipts"], 1)
         self.assertTrue(missing)
+
+    def test_input_gap_reported_after_candidate_rejection(self):
+        path = self.manifest("semantic")
+        drop_copies = threading.Event()
+
+        def respond(row, process):
+            if row["type"] != "sample":
+                return
+            if row["sequence"] == 3:
+                print(f"stage {path}", file=process.stdin, flush=True)
+            if row["event"] == "candidate_ready":
+                self.arm.touch()
+            if row["event"] == "candidate_rejected":
+                drop_copies.set()
+
+        rows, report, missing = self.observe(12, respond, 5, drop_copies=drop_copies)
+        self.assertEqual(rows[-1]["input_error"], "application_input_timeout")
+        self.assertEqual(missing[0], report["acquired_inputs"] + 1)
+        self.assertEqual(report["first_failure"]["reason"], "value_step_exceeded")
+        self.assertEqual(report["input_error"], "application_input_timeout")
+        self.assertIn(f"Input stopped before sequence {missing[0]} (application_input_timeout).", report["lines"])
 
 
 if __name__ == "__main__":

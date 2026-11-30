@@ -43,6 +43,7 @@ def compare(rows, receipts):
                                           and s["candidate"].get("position", 0) is not None for s in samples),
         "skipped_nominal_slots": summary.get("skipped_nominal_slots"),
         "interrupted": summary.get("interrupted"),
+        "input_error": summary.get("input_error"),
         "delivery_status": delivery["status"], "requested_outputs": delivery["requested_outputs"],
         "acquired_inputs": delivery["acquired_inputs"],
         "incumbent_receipts": delivery["received_outputs"], "late_receipts": delivery["late_receipts"],
@@ -110,14 +111,17 @@ def describe(report):
         lines.append(f'Acquired {report["acquired_inputs"]} inputs. Planned: {report["requested_outputs"] if report["requested_outputs"] is not None else "open-ended"}.')
     if report.get("interrupted"):
         lines.append("Broker received a stop signal.")
+    if report.get("input_error"):
+        lines.append(f'Input stopped before sequence {report["acquired_inputs"] + 1} ({report["input_error"]}).')
     if report.get("field_rules_source") == "external_unverified":
         lines.append("Limits from an external dictionary. The recording does not confirm which limits were active.")
     if report["delivery_status"] != "pass":
         lines.append(f'Independent delivery evidence: {report["delivery_status"]}. Broker verdict: {report["broker_verdict"]}.')
     failure = report["first_failure"]
     if failure:
-        lines.append(f'First failure at sequence {failure["sequence"]}, generation {failure["generation"]}: '
-                     f'{failure["reason"]}.')
+        if failure.get("event") != "input_stopped" or not report.get("input_error"):
+            lines.append(f'First failure at sequence {failure["sequence"]}, generation {failure["generation"]}: '
+                         f'{failure["reason"]}.')
         if failure.get("staged_artifact") or failure.get("source"):
             artifact = failure.get("staged_artifact") or {}
             lines.append(f'Candidate {artifact.get("label", "unavailable")}. Selected source: {failure.get("source") or "unavailable"}.')
