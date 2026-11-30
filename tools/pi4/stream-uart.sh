@@ -21,7 +21,8 @@ while :; do
                             header=$line
                             seen=0
                         fi
-                        printf '%s\n' "$line"
+                        # Terminate a console prompt or partial line before run identity.
+                        printf '\n%s\n' "$line"
                         ;;
                     *) break ;;
                 esac

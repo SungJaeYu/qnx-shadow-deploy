@@ -357,6 +357,42 @@ class Pipeline(unittest.TestCase):
                 reader.join(timeout=3)
                 self.assertFalse(reader.is_alive())
 
+    def test_uart_spool_starts_metadata_after_an_unterminated_console_prompt(self):
+        relay = BoardRelay("pi4")
+        stop = threading.Event()
+        with tempfile.TemporaryDirectory() as directory:
+            spool = Path(directory) / "run.jsonl"
+            rows = [dict(meta(), backend="qnx-native-ipc", producer_run_id="pi-1"), sample(1)]
+            spool.write_text("".join(json.dumps(row, separators=(",", ":")) + "\n" for row in rows))
+            master, slave = pty.openpty()
+            reader = threading.Thread(target=consume_serial, args=(relay, os.ttyname(slave), stop))
+            reader.start()
+            try:
+                deadline = time.monotonic() + 4
+                while relay.snapshot()["upstream"] != "connected" and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertEqual(relay.snapshot()["upstream"], "connected")
+                # The target prompt was already transmitted without a newline.
+                os.write(master, b"# ")
+                with subprocess.Popen(["sh", TOOLS / "pi4/stream-uart.sh", spool], stdout=master) as forwarder:
+                    try:
+                        deadline = time.monotonic() + 3
+                        while not relay.snapshot()["rows"] and time.monotonic() < deadline:
+                            time.sleep(0.01)
+                        view = relay.snapshot()
+                        self.assertEqual(view["meta"], rows[0])
+                        self.assertEqual(view["rows"], [rows[1]])
+                        self.assertEqual(view["sequence_gaps"], 0)
+                    finally:
+                        forwarder.terminate()
+                        forwarder.wait(timeout=3)
+            finally:
+                stop.set()
+                os.close(master)
+                os.close(slave)
+                reader.join(timeout=3)
+                self.assertFalse(reader.is_alive())
+
     def test_uart_spool_repeats_identity_without_sending_partial_lines(self):
         def compact(row):
             return (json.dumps(row, separators=(",", ":")) + "\n").encode()
@@ -374,13 +410,17 @@ class Pipeline(unittest.TestCase):
                     return forwarder.stdout.readline()
 
                 try:
+                    self.assertEqual(next_row(), b"\n")
                     self.assertEqual(next_row(), header)
+                    self.assertEqual(next_row(), b"\n")
                     self.assertEqual(next_row(), header)
                     with spool.open("ab") as stream:
                         stream.write(frame[-1:] + summary)
+                    self.assertEqual(next_row(), b"\n")
                     self.assertEqual(next_row(), header)
                     self.assertEqual(next_row(), frame)
                     self.assertEqual(next_row(), summary)
+                    self.assertEqual(next_row(), b"\n")
                     self.assertEqual(next_row(), header)
                     self.assertEqual(next_row(), summary)
                 finally:
