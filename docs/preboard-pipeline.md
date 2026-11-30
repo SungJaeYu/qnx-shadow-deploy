@@ -103,6 +103,60 @@ cable is disconnected can leave gaps in the live window. The producer's
 spool is the record for those samples. If macOS assigns a different
 device path to the adapter, restart the workbench with that path.
 
+### Physical Pi session evidence
+
+The first Pi 4B run used the native QNX IPC backend at revision
+`2f89b60f9203c0ac94b6a6f51b610b7c3543351b`, with 50 synthetic samples
+at a 200 ms period and 150 ms decision deadline. The Mac joined late.
+The Workbench counted 35 sample rows (16–50), identified the 15 missing
+samples, and received the promotion, rollback and terminal summary. The
+relay counted zero malformed, oversized or evicted records. These counts
+describe the dashboard window. The independent receiver ran on the Pi.
+
+In a second run, the Mac was listening before the producer started. The
+target spool and independent receiver both captured samples 1–120. The
+dashboard retained 119 samples (2–120), counted one malformed frame and
+showed the promotion and rollback. The original malformed bytes were
+unavailable in that run. The target archive SHA-256 is
+`796085c3328d565a9b137ef7bd3336252b3aead18233013fda274340713c30d1`.
+
+The next trial closed the Mac reader’s physical UART file descriptor for
+two seconds and reopened the same device while the broker continued.
+The HTTP server and its relay kept the same run identity. The native
+broker spool and independent receiver each contained samples 1–240.
+The dashboard received 230 samples. It reported ten gaps: sample 1
+at startup and samples 31–39 across the interruption. The Mac saw
+promotion and rollback and received the terminal summary.
+
+A byte-level comparison with the board spool identified the startup
+defect. A two-byte shell prompt prefixed the first metadata line. The
+next UART line was the current run’s valid first sample, but the host
+had no established producer identity until the repeated metadata.
+An interrupted line for sample 31 contained a control character.
+
+The corrected forwarder starts metadata on a fresh line. With the
+Workbench listening before the next 240-sample run, the target metadata
+appeared on UART line 2 and the matching first sample on line 3. The relay counted samples 1–30 before the
+intentional session interruption with zero gaps or malformed frames.
+After reconnect it retained the same run identity and counted 224/240
+samples, 16 gaps, eight malformed records and no evictions. Seven
+otherwise valid samples (40–46) arrived before the reader re-established
+producer identity. Sample 41 contained the rollback. The target spool
+and independent receiver both held samples 1–240, with no decision
+misses. The target capture SHA-256 is
+`91555fe2b4fae5d5d0b5eb44f423539e40584025a199c7acb705e576deb1373c`.
+
+In an uninterrupted run, Chrome 158 watched the physical Pi through the
+production Workbench before the first frame arrived. While the page still
+showed **Board stream connected**, the dashboard showed qualification and
+promotion at sample 21 (24 rows displayed, candidate owner), then
+rollback at sample 41 (46 rows displayed, baseline owner). Both states
+identified `pi4-relay07`, native QNX IPC and producer run
+`130514961-16478520674667`. The final dashboard held all 120 samples and
+reported zero missing, malformed, oversized or evicted frames.
+[Live promotion](evidence/pi4-live-uart-2026-11-30/promotion.png) ·
+[Live rollback](evidence/pi4-live-uart-2026-11-30/rollback.png)
+
 ## Drive a demonstration LED
 
 The LED consumer runs separately from the broker and takes broker JSONL on stdin. Copy `tools/led_events.py` and `tools/board_relay.py` into the same target directory to run it on a QNX image with Python 3.9 or newer. Dry-run emits JSON on transitions.
