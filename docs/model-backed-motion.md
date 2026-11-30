@@ -85,3 +85,17 @@ The GPS evaluator matched 43 of the 60 inputs to distinct fixes, with a maximum 
 | Regression model | `162423582826a00d089426aded6566801ef407e3fb1055f402bdaa9a65d5377a` |
 | Regression worker | `6847ccd6eece01a4dcbb7f37fc43741e2728508e1bd2c521d637d84428e994c0` |
 | Regression manifest | `ef3f28b253d9f6465c62392429bd4dec60f7f67637d147bcc757426e5b643e88` |
+
+## GCP QNX guest observations
+
+The first native campaign used source `7c9ea03`, the QNX SDP 8.0.6 Release build, and a QNX 8.0.0 x86pc guest under QEMU 8.2.2 TCG with two vCPUs and 1 GiB. It used the 125 ms arrival profile, 100 ms nominal period, 65 ms decision deadline and 48.75 ms IPC cutoff. The 60 held-out motion packets and GPS subset matched the pinned archive. The guest returned the exact embedded model bytes. A mismatched model identity prevented the worker handshake and comparison preflight returned 2.
+
+| Trial | Verdict | On-time incumbent receipts | Max decision / acquisition-to-receiver |
+| --- | --- | ---: | ---: |
+| Stock first attempt | Incomplete, stale input at 6 | 5/5 acquired, 60 planned | 5.022 / 6.932 ms |
+| Stock repeat | Eligible at 12, 54 valid model observations | 60/60 | 28.816 / 29.249 ms |
+| +3 m/s intercept | Replay preparation rejected after sequence 6 | 60/60 | 7.096 / 9.750 ms |
+
+The first attempt's sequence 6 producer write completed 1.244 ms after scheduled acquisition. The broker entered its receive wait at 234.854 ms and finished reading at 235.185 ms after scheduled acquisition. The frame exceeded the freshness cutoff. The repeat replayed six observations and the 54 valid candidate replies averaged 1.545 ms including IPC, with a 2.345 ms maximum. Independent recomputation matched all 54 speed corrections and the unchanged rate, presence and age bytes. The paired GPS RMSE was 0.2514 m/s for the incumbent and 0.1990 m/s for the model over 38 observations. Angular-rate disagreement was 0.01454 rad/s RMSE over 54 pairs. The substituted model supplied one valid replay reply before rejection and zero valid live candidate observations.
+
+The isolated stock benchmark took 442.816 µs for 1,000 warm-up calls and averaged 105.936 ns per call for 1,000,000 steady calls. The replacement took 450.387 µs for warm-up and averaged 107.758 ns per steady call. These guest measurements describe the isolated synthetic estimator loop. The IPC and receipt measurements above use the held-out recordings. The capture archive SHA-256 is `c96d69e39d9240b7c02e67cb9cd058ef9498da3dfefa0eed7ca03fb989031b16`.
