@@ -16,7 +16,7 @@ done
 for file in "$profile" "$manifest" "$trace"; do
     [ -f "$file" ] && [ -r "$file" ] || { echo "Missing input file: $file" >&2; exit 2; }
 done
-for utility in mkdir mkfifo cat rm rmdir; do
+for utility in mkdir mkfifo cat rm rmdir sleep; do
     command -v "$utility" >/dev/null 2>&1 || { echo "Install missing target utility: $utility" >&2; exit 2; }
 done
 if [ -e "$result" ] || [ -L "$result" ]; then
@@ -75,7 +75,8 @@ set --
 if [ "${SHADOW_COMPARISON_TIMING:-}" = 1 ]; then
     set -- --input-timing
 fi
-"$broker" --replay-trace "$profile" "$trace" "$rt/ready" "$@" >"$rt/input" 2>"$result/producer.log" &
+# Some target shells expand an unset quoted "$@" to one empty argument.
+"$broker" --replay-trace "$profile" "$trace" "$rt/ready" ${1+"$@"} >"$rt/input" 2>"$result/producer.log" &
 producer=$!; children="$producer"
 "$receiver" --ready-fd 3 <"$rt/output" 3>"$rt/reader-ready" >"$result/authority.receipts" &
 reader=$!; children="$children $reader"
@@ -84,25 +85,43 @@ reader=$!; children="$children $reader"
     printf '%s\n' "$meta"
     IFS= read -r ready <"$rt/reader-ready" || exit 1
     : >"$rt/ready"
-    cat
+    exec cat
 ) <"$rt/telemetry" >"$result/telemetry.jsonl" &
 recorder=$!; children="$children $recorder"
 "$broker" --config "$profile" --worker "$incumbent" --candidate-manifest "$manifest" --stage-at "$stage" \
-    --samples "$count" --application-fd 3 --output-fd 4 "$@" 3<"$rt/input" 4>"$rt/output" >"$rt/telemetry" 2>"$result/broker.log" &
+    --samples "$count" --application-fd 3 --output-fd 4 ${1+"$@"} 3<"$rt/input" 4>"$rt/output" >"$rt/telemetry" 2>"$result/broker.log" &
 service=$!; children="$children $service"
 if wait "$service"; then :; else
     status=$?
     children="$producer $reader $recorder"
     if [ -f "$rt/ready" ]; then
-        # Read through EOF after a failed run so the report keeps all available evidence.
-        wait "$reader" || :
-        children="$producer $recorder"
-        wait "$recorder" || :
-        children="$producer"
+        if [ "$#" -gt 0 ]; then
+            kill "$producer" 2>/dev/null || :
+        fi
+        # Let both consumers drain through EOF within a single shared window.
+        # Keep only outstanding children in the cleanup list as they finish.
+        for remaining in 2 1 0; do
+            if [ -n "$reader" ] && ! kill -0 "$reader" 2>/dev/null; then
+                wait "$reader" || :
+                reader=''
+            fi
+            if [ -n "$recorder" ] && ! kill -0 "$recorder" 2>/dev/null; then
+                wait "$recorder" || :
+                recorder=''
+            fi
+            children="$producer $reader $recorder"
+            [ -n "$reader$recorder" ] && [ "$remaining" -gt 0 ] || break
+            sleep 1
+        done
+        if [ -n "$reader$recorder" ]; then
+            echo "Timed out draining comparison evidence after broker failure." >&2
+            for child in $reader $recorder; do kill -KILL "$child" 2>/dev/null || :; done
+            for child in $reader $recorder; do wait "$child" 2>/dev/null || :; done
+            children="$producer"
+        fi
     fi
     if [ "$#" -gt 0 ]; then
         if [ -f "$rt/ready" ]; then
-            kill "$producer" 2>/dev/null || :
             wait "$producer" 2>/dev/null || :
             children=''
         fi
