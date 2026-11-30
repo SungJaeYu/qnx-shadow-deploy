@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
+#include <fcntl.h>
 #include <iostream>
 #include <stdexcept>
 #include <thread>
@@ -74,8 +75,15 @@ std::thread fail_staging_thread(std::function<void()>) {
 
 void check_staging_executor() {
     CHECK(!StagingExecutor::try_start(fail_staging_thread));
+    const int saved_input = dup(STDIN_FILENO);
+    close(STDIN_FILENO);
     auto executor = StagingExecutor::try_start();
-    CHECK(executor);
+    const bool input_remained_closed = fcntl(STDIN_FILENO, F_GETFD) == -1 && errno == EBADF;
+    if (saved_input >= 0) {
+        CHECK(dup2(saved_input, STDIN_FILENO) == STDIN_FILENO);
+        close(saved_input);
+    }
+    CHECK(executor && input_remained_closed);
     std::promise<void> release;
     auto unblock = release.get_future().share();
     auto first = executor->submit([unblock] { unblock.wait(); });

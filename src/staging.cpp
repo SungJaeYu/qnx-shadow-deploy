@@ -186,8 +186,15 @@ StagingExecutor::StagingExecutor(ThreadLauncher launch) : impl_(std::make_unique
         throw std::system_error(errno, std::generic_category());
     impl_->read_fd = endpoints[0];
     impl_->write_fd = endpoints[1];
-    for (const auto fd : endpoints) {
-        if (::fcntl(fd, F_SETFD, FD_CLOEXEC) == -1)
+    for (auto* endpoint : {&impl_->read_fd, &impl_->write_fd}) {
+        // Preserve closed standard descriptors, especially the control input.
+        if (*endpoint <= STDERR_FILENO) {
+            const auto moved = ::fcntl(*endpoint, F_DUPFD, STDERR_FILENO + 1);
+            if (moved == -1) throw std::system_error(errno, std::generic_category());
+            ::close(*endpoint);
+            *endpoint = moved;
+        }
+        if (::fcntl(*endpoint, F_SETFD, FD_CLOEXEC) == -1)
             throw std::system_error(errno, std::generic_category());
     }
     if (::fcntl(impl_->write_fd, F_SETFL, O_NONBLOCK) == -1)
