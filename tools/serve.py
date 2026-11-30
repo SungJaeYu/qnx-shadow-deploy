@@ -149,10 +149,13 @@ def main():
     parser.add_argument("--period-ms", type=int, default=20)
     parser.add_argument("--deadline-ms", type=int, default=10)
     parser.add_argument("--sensor-trace", type=Path, help="Read validated millimetre samples for local runs")
-    parser.add_argument("--board-stdin", metavar="SOURCE", help="Relay broker JSONL from stdin under this source label")
+    board = parser.add_mutually_exclusive_group()
+    board.add_argument("--board-stdin", metavar="SOURCE", help="Relay broker JSONL from stdin under this source label")
+    board.add_argument("--board-serial", type=Path, metavar="DEVICE", help="Passively receive board JSONL over UART")
+    parser.add_argument("--board-source", default="pi4", metavar="SOURCE", help="Source label for the UART")
     args = parser.parse_args()
-    if args.board_stdin is not None and not (1 <= len(args.board_stdin) <= 64 and args.board_stdin.isascii()
-                                            and all(c.isalnum() or c in "-_." for c in args.board_stdin)):
+    source = args.board_stdin if args.board_stdin is not None else args.board_source
+    if not (1 <= len(source) <= 64 and source.isascii() and all(c.isalnum() or c in "-_." for c in source)):
         parser.error("Board source must be 1..64 ASCII letters, digits, dots, underscores or hyphens")
     if not 0 < args.samples <= 1000 or not 0 < args.deadline_ms < args.period_ms <= 1000:
         parser.error("Require 1..1000 samples and 0 < deadline-ms < period-ms <= 1000")
@@ -166,15 +169,23 @@ def main():
         server.demo_options += ["--sensor-trace", str(args.sensor_trace.resolve())]
     server.board_relay = None
     server.board_observers = threading.BoundedSemaphore(8)
+    stop_serial = threading.Event()
     if args.board_stdin:
-        server.board_relay = BoardRelay(args.board_stdin)
+        server.board_relay = BoardRelay(source)
         threading.Thread(target=server.board_relay.consume, args=(sys.stdin.buffer,), daemon=True).start()
+    elif args.board_serial:
+        from board_serial import consume_serial
+
+        server.board_relay = BoardRelay(source)
+        threading.Thread(target=consume_serial, args=(server.board_relay, args.board_serial, stop_serial),
+                         daemon=True).start()
     print(f"ShadowDeploy workbench: http://127.0.0.1:{server.server_port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        stop_serial.set()
         server.server_close()
 
 

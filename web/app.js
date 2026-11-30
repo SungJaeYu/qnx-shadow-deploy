@@ -218,7 +218,7 @@ async function watchBoard() {
           await new Promise(resolve => setTimeout(resolve, 1000));
           continue;
         }
-        throw new Error("Start the workbench with --board-stdin to view board telemetry.");
+        throw new Error("Start the workbench with --board-serial or --board-stdin to view board telemetry.");
       }
       const board = await response.json();
       if (!watchingBoard) break;
