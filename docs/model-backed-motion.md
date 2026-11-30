@@ -121,3 +121,9 @@ The guest bench used a recorded-packet producer, an observation broker on a priv
 | Stock manifest | `c0668e9258a1a6ee6796d5edda0d0d49b30271d6467c75a79a47870d2fe3f1eb` |
 | Regression worker | `25b73c34c8c11919c14a19ed5f6fe594151bf4a07a03413e0fb6734cce57bb5f` |
 | Regression manifest | `e3d9c96c9a6d1dfcd1d95412df0b96ca0d37744804e00a4f0987452d3a55cebd` |
+
+### Prestarted QNX staging
+
+The final runtime revision `8c78d0a` used the same QNX guest, SDP, held-out input and 125 ms arrival profile with the prestarted staging executor. Both runs verified all 60 original packets and 60 on-time independent incumbent receipts. Stock replay completed after sequence 8 and qualified at sequence 14 with 52 valid candidate observations. Over the 36 GPS pairs in this run, speed RMSE was 0.2540 m/s for the incumbent and 0.1943 m/s for stock. The replacement failed preparation after sequence 7, and the report attributed the semantic rejection on sequence 8 to its model digest. A mismatched digest failed worker startup and preflight with exit 2.
+
+Maximum acquisition-to-receiver latency was 7.829 ms with stock and 8.281 ms with the replacement. The archive SHA-256 is `f4e44858dd0a6cf3b19cc613621a5a54f235764f83f292808edb7171a6aeb092`. This revalidation covers the QNX guest staging integration.
