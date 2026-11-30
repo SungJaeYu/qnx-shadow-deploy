@@ -18,6 +18,10 @@ python3 motion-kit/host/compare.py motion.csv capture
 
 Open `capture/comparison.json` in the Workbench under **Run evidence**. The host command prints the same verdict, writes the report and preserves the broker recording and independent receiver log in `capture/raw/`. Use a new directory for each run. Existing results are preserved. Exit codes are 0 for eligible, 1 for rejected and 2 for incomplete, insufficient or invalid evidence. A missing receiver record prevents a passing verdict.
 
+The host CLI and Workbench read the same versioned report. The report identifies the earliest confirmed failure sequence across input, candidate and delivery events. If two failures share a sequence, the independent delivery failure takes precedence. A short comparison can end with insufficient evidence and an unavailable failure sequence. The report keeps processed and planned inputs, valid candidate observations, and independent receipt evidence distinct. An absent receipt file means receipt evidence is unavailable. A missing receipt on a confirmed broker write is a delivery failure. The capture's source clock, the target's acquisition and decision times, and independent receiver times carry separate labels.
+
+For a scalar residual failure the report shows the source measurement, candidate or incumbent value, absolute residual, limit, unit and required consecutive violation count. It reports the observed streak only when the recorded samples establish the complete streak. Missing telemetry or unseen replay history can leave the count unavailable. Preparation failures can identify a candidate through the matching deployment event even when replay output values are unavailable. Candidate IPC cutoffs, stale input and receiver deadlines have separate reasons. For a late independent receipt the report includes the value or payload the receiver got and its receipt time.
+
 To inspect individual samples, open `telemetry.jsonl` in the same file picker. The native recording view opens at the first failure or eligibility event and shows input, incumbent and candidate fields for the selected sample. Independent delivery requires the receiver log. Capture-only instructions for a QNX target are below.
 
 ## Import measured data
@@ -50,9 +54,21 @@ Copy `examples/ego_motion` into your project and configure with `-DSHADOWDEPLOY_
 
 The `ego-motion-v1` input and output are each 21 bytes. Offsets 0 and 8 contain little-endian binary64 speed and angular rate. Byte 16 contains the presence bits, 1 for speed and 2 for rate. Offset 17 holds a little-endian uint32 angular-rate age in microseconds. A missing channel is encoded as zero with its bit cleared. The adapter rejects a completely empty measurement, values outside the configured physical range, and changes to the declared availability. Its trial output residual limits are 2 m/s and 0.35 rad/s relative to the same input. Edit the residual limits in `motion-fields.json` and rebuild. The broker uses those values to check the candidate and writes the dictionary into run metadata. The report uses the captured rules. When examining older captures, you can supply `--fields PATH`. The report labels those limits as externally supplied. A dictionary that conflicts with a recorded snapshot makes the comparison inconclusive.
 
-For live trials, subscribe to a read-only copy of an already decoded input, convert to local monotonic acquisition time with a defined clock mapping, and send this packet using `shadow_application_write` to `--application-fd`. Wire `--output-fd` to the independent diagnostic receiver. The vehicle or robot's existing operational output wiring stays under its own service. The bench supplies a monitor and sink, with the stack-specific CAN decoding and ROS subscription owned by the application. One single-channel service can use [the scalar application profile](application-contracts.md) and a CSV header such as `source_ns,enclosure_temperature[degC]` with `deployment=observe`. Run `examples/run_comparison.sh BROKER RECEIVER PROFILE INCUMBENT CANDIDATE_MANIFEST CSV NEW_DIRECTORY` for either contract.
+For live inputs, see [Observe a copy of live inputs](#observe-a-copy-of-live-inputs). The application owns stack-specific CAN decoding and ROS subscriptions. One single-channel service can use [the scalar application profile](application-contracts.md) and a CSV header such as `source_ns,enclosure_temperature[degC]` with `deployment=observe`. Run `examples/run_comparison.sh BROKER RECEIVER PROFILE INCUMBENT CANDIDATE_MANIFEST CSV NEW_DIRECTORY` for either contract.
 
 The runner validates the full CSV and records the original clock in `source-timestamps.ns`. Sequence 1 starts after broker and receiver readiness. Replay schedules subsequent inputs at their original relative intervals on the target monotonic clock. Late producer wakeups consume the deadline budget. A gap beyond the broker input wait ends the comparison with an input error. The report lists skipped nominal slots separately from missing receiver records. The 100 ms period and 65 ms deadline in this motion profile apply to this specific trial. A successful replay records eligibility for the observed window. A later deployment starts a new qualification run.
+
+## Observe a copy of live inputs
+
+Use a separate broker process and a profile with `deployment=observe`. Obtain a read-only subscription or mirror from the application. Keep the operational output on the existing service's path. The adapter sends copies to the observation broker on `--application-fd` and preserves each sample's target-local monotonic acquisition time. For native payloads, use `shadow_application_write` and a defined mapping from the source clock. Keep the mirror off the operational service's blocking path. If delivery of a copy fails, leave the gap visible in the diagnostic stream. Connect the observation broker's `--output-fd` only to a separate `shadow-receive-authority` process.
+
+Run with `--control-stdin --until-stopped` for an operator-controlled trial, or use `--samples` for a bounded run. Give the incumbent executable to `--worker`. Once the broker has collected at least the manifest's `replay_samples` acquisitions, enter `stage /path/to/candidate.manifest` on the broker's stdin. The candidate builds its state from replay and has to pass the live qualification, switch and fallback checks. The broker records `deployment=observe` in metadata and keeps the incumbent on the benchmark output pipe throughout the trial.
+
+Enter `cancel` to retire the candidate, including one that has become eligible. Wait for the terminal event before staging a replacement. If the broker reports that cleanup is pending, retry after cleanup finishes. Use SIGINT or SIGTERM on the broker to finish an open-ended trial. Preserve its stdout as `telemetry.jsonl` and the independent receiver's stdout as `authority.receipts` in the same capture directory. Run `python3 tools/comparison_report.py CAPTURE --json` to inspect candidate coverage, skipped nominal slots, and incumbent delivery. The report records the first comparison failure, any terminal input error, and whether the broker received a stop signal. A stopped open-ended run can retain eligibility if the current candidate passed and its delivery evidence is complete. An earlier stop can report insufficient evidence.
+
+Observation starts its own incumbent worker. Only a durable deployment broker opens or replaces a durable service descriptor. A later deployment requires an explicit deployment run with the normal continuous or durable profile. That run qualifies the candidate again before probation and can roll back on a fault.
+
+`ctest --test-dir build -R '^observe-comparison$' --output-on-failure` runs the host integration fixture. It mirrors scalar live samples from a simulated operational service, drives semantic rejection, a slow candidate, a disconnected candidate, cancellation and a healthy retry, and checks every benchmark receipt with the independent receiver. A separate run stops the observer and verifies that the simulated operational service continues producing outputs.
 
 ## Build a target kit
 
@@ -65,7 +81,32 @@ cmake --build build-motion-qnx --parallel 2
 cmake --install build-motion-qnx --prefix "$PWD/motion-kit-qnx"
 ```
 
-Copy that kit and the prepared CSV to a target with the matching OS, architecture and runtime libraries. Run `sh motion-kit-qnx/bin/compare.sh car.csv car-capture`. Exit 0 from this shell command means capture completed. Copy the whole capture back and run `python3 motion-kit-qnx/host/comparison_report.py car-capture --json > car-comparison.json` on the analysis host. The target needs POSIX shell utilities and FIFO support. Python runs on the host. The current field evidence covers the Linux host. The QNX guest and Pi repeat runs are tracked in [#56](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/56) and [#57](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/57).
+Copy or archive the complete install directory, then unpack it anywhere on a target with the matching QNX OS, architecture and runtime. Run the reference trial from the unpacked directory. The argument is a new capture directory under an existing parent.
+
+```sh
+cd '/data/relocated motion kit'
+sh bin/compare.sh /data/reference-capture
+```
+
+The bundled `reference.csv` contains 20 synthetic observations with constant 2 m/s forward speed and 0.125 rad/s angular rate at 100 ms intervals. It uses the shipped 100 ms period and 65 ms deadline. To try a prepared recording, pass it first, for example `sh bin/compare.sh car.csv /data/car-capture`.
+
+| Install directory | Contents and use |
+| --- | --- |
+| `bin/` | Target-native broker, two workers, independent receipt collector, candidate manifest and runner |
+| `share/shadowdeploy/` | Target runner internals, observe profile, bundle OS and architecture, and reference CSV |
+| `host/` | Python 3.9+ converters, report and receipt verification tools. Copy this directory to the analysis host. |
+
+The runner checks the bundle platform and the manifest for the executing target. It checks the receiver can start and runs bounded incumbent and candidate handshakes without sending samples. Use the SDK-matched target libraries, including the QNX loader `ldqnx-64.so.2` and the linked C/C++ runtimes. Where available, target `ldd` helps identify an unresolved dependency. The target needs `sh` and the `mkdir`, `mkfifo`, `cat`, `rm`, `rmdir` and `sleep` utilities on `PATH`. Put the capture on a writable filesystem that supports named pipes, such as a mounted QNX6 `/data` volume. Observation uses FIFOs and native worker IPC, so the trial has no control socket to configure.
+
+For a minimal QNX installation, set up missing utility names with the [target utility overlay](qualification.md#minimal-qnx-images). See the [relocated kit evidence](evidence/relocatable-motion-kit.md) for the completed reference captures and refused preflight cases.
+
+A target exit status of 0 means capture completed. Copy the entire capture directory to a separate host and run:
+
+```sh
+python3 host/comparison_report.py reference-capture --json > reference-comparison.json
+```
+
+Open the report and the captured `telemetry.jsonl` in the Workbench. Use a new directory for each trial. Keep the kit and trace inputs fixed during a run. When recording results, include the kit revision and target architecture, SDK and BSP/image revision, runtime version, input hash, command, exit status and independent receipt check. Keep host, QEMU and physical Pi evidence separate. [Recorded Linux-host trials](evidence/field-comparison.md)
 
 ## Import a team's decoded CAN capture or ROS 2 bag
 

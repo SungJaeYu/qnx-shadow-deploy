@@ -616,8 +616,44 @@ int main(int argc, char** argv) {
         }
     }
     try {
+        if (argc == 2 && std::string_view(argv[1]) == "--trial-platform") {
+            std::cout << native_os() << '/' << native_architecture() << '\n';
+            return 0;
+        }
+        if (argc == 5 && std::string_view(argv[1]) == "--check-comparison-workers") {
+            const auto config = read_service_config(argv[2]);
+            const auto& app = config.contract.application;
+            if (config.deployment != DeploymentMode::observe || app.id.empty())
+                throw std::invalid_argument("worker preflight requires deployment=observe and an application contract");
+            const auto candidate = read_manifest(argv[4], app);
+            const auto check_worker = [&](const char* role, const std::string& executable, const WorkerArguments& arguments) {
+                try {
+                    const WorkerProcess worker(executable, "", 0, WorkerLaunch::standard, app.peer(), arguments);
+                } catch (const std::exception& error) {
+                    throw std::invalid_argument(std::string(role) + " worker preflight failed: " + executable +
+                        ": " + error.what() + ". Check the worker ABI, executable architecture and SDK runtime.");
+                }
+            };
+            check_worker("Incumbent", argv[3], config.worker_arguments);
+            check_worker("Candidate", candidate.executable, candidate.arguments);
+            return 0;
+        }
         if (argc == 4 && std::string_view(argv[1]) == "--inspect-trace")
             return replay_trace(argv[2], argv[3], nullptr);
+        if (argc == 4 && std::string_view(argv[1]) == "--inspect-candidate") {
+            const auto config = read_service_config(argv[2]);
+            const auto& app = config.contract.application;
+            if (config.deployment != DeploymentMode::observe || app.id.empty())
+                throw std::invalid_argument("candidate inspection requires deployment=observe and an application contract");
+            try {
+                std::cout << read_manifest(argv[3], app).replay_samples << '\n';
+            } catch (const std::runtime_error& error) {
+                const std::string reason = error.what();
+                const auto expected = reason == "manifest_contract_mismatch" ? " (expected contract=" + app.stamp() + ")" : "";
+                throw std::invalid_argument(std::string(argv[3]) + ": " + reason + expected);
+            }
+            return 0;
+        }
         if (argc == 5 && std::string_view(argv[1]) == "--replay-trace")
             return replay_trace(argv[2], argv[3], argv[4]);
 #if defined(__QNXNTO__) && defined(__x86_64__)
@@ -640,6 +676,8 @@ int main(int argc, char** argv) {
             if (option == "--help") {
                 std::cout << "Usage: shadow-demo [--worker PATH] [--scenario NAME] [--samples N | --until-stopped]\n"
                              "  --inspect-trace PROFILE CSV | --replay-trace PROFILE CSV READY_FILE\n"
+                             "  --inspect-candidate PROFILE MANIFEST\n"
+                             "  --trial-platform | --check-comparison-workers PROFILE INCUMBENT MANIFEST\n"
                              "  [--config PATH] (load service settings before CLI overrides)\n"
                              "  [--initialize-state] (durable mode, create a new state directory)\n"
                              "  [--period-ms N] [--deadline-ms N] [--qualify N] [--probation N]\n"

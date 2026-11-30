@@ -51,3 +51,28 @@ python3 axis-kit/host/compare.py car.csv axis-capture
 The final command returns 1 for a verified candidate rejection. Source frame 1019 is replay sequence 20. The initial replay and scheduling can affect the first eligibility sequence on a different machine.
 
 The hosted macOS 15 runner stopped a separate functional fixture on stale input. With the original recorded timestamps, the producer measured a 151.368 ms late wake on one scalar input, above the configured 45 ms IPC freshness cutoff. The motion profile also saw a stale acquisition. The macOS functional fixtures use a 500 ms source interval and 475 ms deadline to exercise worker semantics on that runner. A separate regression uses the original 100/65 ms motion timing, feeds an explicitly stale acquisition and requires zero authoritative outputs. The shipped profile and the two measured Linux input streams retain their original timing. [Hosted failure log](https://github.com/SungJaeYu/qnx-shadow-deploy/actions/runs/46319333496/job/141523545881)
+
+## Failure explanations from recorded comparisons
+
+The offline CLI at revision `25bbfe8` processed native QNX x86-64 guest
+captures and a separate host scalar capture. The 480-pixel-wide Chrome
+Workbench displayed the same guest verdicts, failure sequences, reasons,
+and detail lines. The following outcomes distinguish an incorrect estimate,
+a late candidate exchange, incomplete qualification, input loss, and late
+delivery. Times use the monotonic clock of the capture target.
+
+| Capture | Verdict | First affected sample | Explanation |
+| --- | --- | --- | --- |
+| Guest reference | Eligible | — | The independent receiver recorded 20 of 20 incumbent outputs. |
+| Guest reversed yaw axis | Rejected | 20 | The yaw-rate residual reached 0.680804 rad/s against the 0.35 rad/s limit. The incumbent supplied all 60 receipts. |
+| Guest delayed candidate fixture | Rejected | 20 | Candidate exchange took 56.010 ms against the 48.750 ms IPC cutoff. The incumbent receipt arrived in 8.371 ms against the 65 ms decision deadline. |
+| Guest delayed receiver fixture | Incomplete | 20 | The receiver observed the selected output 163.738 ms after acquisition against the 65 ms deadline. All 60 receipts were present. |
+| Guest short recording | Insufficient evidence | Unavailable | All eight inputs had receipts. The recording ended before the qualification window completed. |
+| Guest robot recording | Incomplete | 27 | The input wait timed out. The receiver recorded all 26 acquired inputs in the 60-sample recording. |
+| Host scalar regression | Rejected | 14 | Candidate temperature was 25.5 °C and the measurement was 26 °C. This was the third consecutive residual over 0.05 °C. The incumbent supplied 18 of 18 receipts. |
+
+Run `python3 tools/comparison_report.py CAPTURE --json` on a host with
+the capture’s telemetry and authority receipts. Open the resulting file
+with **Open a recording** in the Workbench. The candidate-delay and
+receiver-delay fixtures deliberately inject different faults. Neither
+measurement estimates the fault frequency of the production workers.
