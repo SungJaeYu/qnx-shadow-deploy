@@ -47,6 +47,7 @@ def compare(rows, receipts, *, receipts_available=True):
         "candidate_samples_observed": sum(candidate_observed(row) for row in samples),
         "skipped_nominal_slots": summary.get("skipped_nominal_slots"),
         "interrupted": summary.get("interrupted"),
+        "input_error": summary.get("input_error"),
         "receipt_evidence_available": receipts_available,
         "receiver_status": delivery["receiver"] if receipts_available else "unavailable",
         "delivery_status": delivery["status"] if receipts_available else "inconclusive",
@@ -300,12 +301,14 @@ def describe(report):
         lines.append(f'Acquired {report["acquired_inputs"]} inputs. Planned: {report["requested_outputs"] if report["requested_outputs"] is not None else "open-ended"}.')
     if report.get("interrupted"):
         lines.append("Broker received a stop signal.")
+    failure = report["first_failure"]
+    if report.get("input_error") and (not failure or failure.get("event") != "input_stopped"):
+        lines.append(f'Input stopped before sequence {report["acquired_inputs"] + 1} ({report["input_error"]}).')
     if report.get("field_rules_source") == "external_unverified":
         lines.append("Limits from an external dictionary. The recording does not confirm which limits were active.")
     lines.append(f'Broker writes without an independent receipt {available("independent_missing_receipts")}.')
     if report["delivery_status"] != "pass":
         lines.append(f'Independent delivery evidence: {report["delivery_status"]}. Broker verdict: {report["broker_verdict"]}.')
-    failure = report["first_failure"]
     if failure:
         location = f' at sequence {failure["sequence"]}' if failure["sequence"] is not None else " (sequence unavailable)"
         generation = f', generation {failure["generation"]}' if failure["generation"] is not None else ""

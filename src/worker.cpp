@@ -113,6 +113,15 @@ int main(int argc, char** argv) {
         if (inject && mode == "semantic-bias") estimate.position_m += 3.0;
         initialized = true; previous_ns = sample.acquired_ns;
         const EstimateReply reply{estimate, estimate_reply_footer};
+#ifdef SHADOW_FIXTURE_REPLY_DELAY_MS
+        // Keep the four readiness receipts unpaced. For the paced fixture,
+        // avoid sleep wakeup latency competing with the broker's IPC deadline.
+        if (sample.sequence > 4) {
+            const auto reply_at_ns = monotonic_ns() + SHADOW_FIXTURE_REPLY_DELAY_MS * 1'000'000ULL;
+            while (monotonic_ns() < reply_at_ns) {
+            }
+        }
+#endif
 #ifdef __QNXNTO__
         // A timed-out caller can make MsgReply fail; the supervisor retires that child.
         if (MsgReply(rcvid, estimate_reply_status, &reply, sizeof(reply)) == -1) {

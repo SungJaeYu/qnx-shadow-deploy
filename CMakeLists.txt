@@ -128,6 +128,11 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME motion-input-adapters COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/motion_input_adapters.py)
+    add_executable(observation-worker tests/observation_worker.cpp)
+    target_link_libraries(observation-worker PRIVATE shadow_application_wire)
+    add_test(NAME observe-comparison COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/observe_comparison.py $<TARGET_FILE_DIR:shadow-demo>)
+    set_tests_properties(observe-comparison PROPERTIES TIMEOUT 75)
     add_test(NAME field-comparison COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/field_comparison.py ${CMAKE_COMMAND} $<TARGET_FILE_DIR:shadow-demo>)
     set_tests_properties(field-comparison PROPERTIES TIMEOUT 240)
@@ -154,6 +159,9 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/deployment.py $<TARGET_FILE_DIR:shadow-demo>)
     # This suite runs several paced broker sessions with their own watchdogs.
     set_tests_properties(live-deployment PROPERTIES TIMEOUT 150)
+    add_executable(shadow-paced-incumbent src/worker.cpp)
+    target_compile_definitions(shadow-paced-incumbent PRIVATE SHADOW_FIXTURE_REPLY_DELAY_MS=20)
+    target_link_libraries(shadow-paced-incumbent PRIVATE shadow_transport)
     add_test(NAME deployment-hook COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/deployment_hook.py $<TARGET_FILE_DIR:shadow-demo>)
     set_tests_properties(deployment-hook PROPERTIES TIMEOUT 45)

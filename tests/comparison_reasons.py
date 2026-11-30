@@ -152,6 +152,8 @@ class ComparisonReasons(unittest.TestCase):
         self.report("late-before-residual", 2, "output_delivery", 3, "receiver_receipt_late")
         self.report("broker-output", 2, "output_delivery", 6, "output_reader_disconnected")
         stale = self.report("stale", 2, "input", 4, "application_input_stale")
+        self.assertEqual(stale["input_error"], "application_input_stale")
+        self.assertIn("Recording source time 17750000000000000004 ns.", stale["lines"])
         self.assertEqual(stale["independent_missing_receipts"], 0)
         self.assertEqual(stale["receiver_status"], "pass")
         interrupted = self.report("interrupted", 2, "missing_evidence", None, "comparison_evidence_incomplete")
