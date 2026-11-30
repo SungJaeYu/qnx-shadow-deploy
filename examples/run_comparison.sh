@@ -16,7 +16,7 @@ done
 for file in "$profile" "$manifest" "$trace"; do
     [ -f "$file" ] && [ -r "$file" ] || { echo "Missing input file: $file" >&2; exit 2; }
 done
-for utility in mkdir mkfifo cat rm rmdir; do
+for utility in mkdir mkfifo cat rm rmdir sleep; do
     command -v "$utility" >/dev/null 2>&1 || { echo "Install missing target utility: $utility" >&2; exit 2; }
 done
 if [ -e "$result" ] || [ -L "$result" ]; then
@@ -80,7 +80,7 @@ reader=$!; children="$children $reader"
     printf '%s\n' "$meta"
     IFS= read -r ready <"$rt/reader-ready" || exit 1
     : >"$rt/ready"
-    cat
+    exec cat
 ) <"$rt/telemetry" >"$result/telemetry.jsonl" &
 recorder=$!; children="$children $recorder"
 "$broker" --config "$profile" --worker "$incumbent" --candidate-manifest "$manifest" --stage-at "$stage" \
@@ -90,11 +90,27 @@ if wait "$service"; then :; else
     status=$?
     children="$producer $reader $recorder"
     if [ -f "$rt/ready" ]; then
-        # Read through EOF after a failed run so the report keeps all available evidence.
-        wait "$reader" || :
-        children="$producer $recorder"
-        wait "$recorder" || :
-        children="$producer"
+        # Let both consumers drain through EOF within a single shared window.
+        # Keep only outstanding children in the cleanup list as they finish.
+        for remaining in 2 1 0; do
+            if [ -n "$reader" ] && ! kill -0 "$reader" 2>/dev/null; then
+                wait "$reader" || :
+                reader=''
+            fi
+            if [ -n "$recorder" ] && ! kill -0 "$recorder" 2>/dev/null; then
+                wait "$recorder" || :
+                recorder=''
+            fi
+            children="$producer $reader $recorder"
+            [ -n "$reader$recorder" ] && [ "$remaining" -gt 0 ] || break
+            sleep 1
+        done
+        if [ -n "$reader$recorder" ]; then
+            echo "Timed out draining comparison evidence after broker failure." >&2
+            for child in $reader $recorder; do kill -KILL "$child" 2>/dev/null || :; done
+            for child in $reader $recorder; do wait "$child" 2>/dev/null || :; done
+            children="$producer"
+        fi
     fi
     cat "$result/producer.log" "$result/broker.log" >&2
     echo "Broker failed ($status). Capture: $result" >&2
