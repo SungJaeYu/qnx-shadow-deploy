@@ -3,6 +3,8 @@ import json
 import os
 import shutil
 import re
+import select
+import signal
 import struct
 import subprocess
 import sys
@@ -373,6 +375,32 @@ class ScalarApplicationComparison(unittest.TestCase):
 
 
 class ReplayInputTiming(unittest.TestCase):
+    def test_producer_stop_preserves_acquisition_wait_with_or_without_probes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            profile = root / "observe.conf"
+            profile.write_text((ROOT / "examples/temperature/profile.conf").read_text().replace("continuous", "observe"))
+            trace = root / "stop.csv"
+            trace.write_text("source_ns,enclosure_temperature[degC]\n123,22\n30000000123,23\n")
+            ready = root / "ready"
+            ready.touch()
+            for probes in ([], ["--input-timing"]):
+                with self.subTest(probes=bool(probes)), subprocess.Popen(
+                    [BIN / "shadow-demo", "--replay-trace", profile, trace, ready, *probes],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                ) as producer:
+                    try:
+                        self.assertTrue(select.select([producer.stdout], [], [], 4)[0])
+                        self.assertTrue(producer.stdout.readline().startswith(b"scalar enclosure-temp-v1 1 "))
+                        producer.terminate()
+                        output, diagnostics = producer.communicate(timeout=4)
+                        self.assertEqual(producer.returncode, 130 if probes else -signal.SIGTERM, diagnostics)
+                        self.assertEqual(output, b"")
+                        self.assertEqual(b"replay_input_timing" in diagnostics, bool(probes))
+                    finally:
+                        if producer.poll() is None:
+                            producer.kill()
+
     def test_timeout_retains_both_sides_and_arrival_override_is_explicit(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -448,13 +476,23 @@ exec "$REAL_BROKER" "$@"
 
             broker_args.write_text("")
             env.pop("SHADOW_COMPARISON_TIMING")
-            plain = root / "untraced"
-            run = subprocess.run([*command, relaxed, *workers, plain], env=env, capture_output=True,
-                                 text=True, timeout=10)
-            self.assertEqual(run.returncode, 0, run.stderr)
-            self.assertCountEqual(broker_args.read_text().splitlines(), ["--replay-trace 4", "--config 14"])
-            self.assertFalse(records(plain / "producer.log", "replay_input_timing"))
-            self.assertFalse(records(plain / "broker.log", "application_input_timing"))
+            for profile, status, delivered in ((strict, 5, 3), (relaxed, 0, 4)):
+                broker_args.write_text("")
+                plain = root / f"untraced-{profile.stem}"
+                run = subprocess.run([*command, profile, *workers, plain], env=env, capture_output=True,
+                                     text=True, timeout=10)
+                self.assertEqual(run.returncode, status, run.stderr)
+                self.assertCountEqual(broker_args.read_text().splitlines(), ["--replay-trace 4", "--config 14"])
+                self.assertFalse(records(plain / "producer.log", "replay_input_timing"))
+                self.assertFalse(records(plain / "broker.log", "application_input_timing"))
+                rows = [json.loads(line) for line in (plain / "telemetry.jsonl").read_text().splitlines()]
+                summary = rows[-1]
+                acquired = [row["acquired_ns"] for row in rows if row.get("type") == "sample"]
+                self.assertEqual([stamp - acquired[0] for stamp in acquired],
+                                 [stamp - source_times[0] for stamp in source_times[:delivered]])
+                self.assertEqual(summary["input_error"], "application_input_timeout" if status else None)
+                self.assertEqual(summary["delivered_outputs"], delivered)
+                self.assertEqual(len((plain / "authority.receipts").read_text().splitlines()), delivered)
 
 
 if __name__ == "__main__":
