@@ -18,11 +18,46 @@
 #include <time.h>
 #include <vector>
 #include <unistd.h>
+#ifdef __QNXNTO__
+#include <sys/neutrino.h>
+#endif
 
 namespace shadow {
 namespace {
 volatile std::sig_atomic_t replay_stopped = 0;
 void stop_replay(int) { replay_stopped = 1; }
+
+#ifdef __QNXNTO__
+bool timer_tolerance_unavailable(int status) {
+    return status == -EPERM || status == -ENOTSUP || status == -EINVAL || status == -ENOSYS;
+}
+
+int sleep_at_acquisition(std::uint64_t absolute_ns, const timespec& deadline) {
+    constexpr std::uint64_t tolerance_ns = 50'000;
+    static thread_local bool use_high_resolution = true;
+    if (use_high_resolution) {
+        std::uint64_t previous_ns = 0;
+        const auto setup = TimerTimeout_r(CLOCK_MONOTONIC, TIMER_TOLERANCE,
+                                          nullptr, &tolerance_ns, &previous_ns);
+        auto status = setup;
+        if (setup == 0) {
+            status = TimerTimeout_r(CLOCK_MONOTONIC, TIMER_ABSTIME | _NTO_TIMEOUT_NANOSLEEP,
+                                    nullptr, &absolute_ns, nullptr);
+            // Restore the thread's own tolerance before resuming replay or falling back.
+            int restore;
+            do {
+                restore = TimerTimeout_r(CLOCK_MONOTONIC, TIMER_TOLERANCE,
+                                         nullptr, &previous_ns, nullptr);
+            } while (restore == -EINTR);
+            if (restore != 0)
+                throw std::system_error(-restore, std::generic_category(), "restore replay timer tolerance");
+        }
+        if (!timer_tolerance_unavailable(status)) return -status;
+        use_high_resolution = false;
+    }
+    return clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline, nullptr);
+}
+#endif
 
 void wait_for_acquisition(std::uint64_t acquired_ns) {
 #ifdef __APPLE__
@@ -34,7 +69,13 @@ void wait_for_acquisition(std::uint64_t acquired_ns) {
     for (auto now = monotonic_ns(); now < acquired_ns && !replay_stopped; now = monotonic_ns()) {
         const auto target = acquired_ns - now > max_sleep_ns ? now + max_sleep_ns : acquired_ns;
         const timespec deadline{static_cast<time_t>(target / second_ns), static_cast<long>(target % second_ns)};
+#ifdef __QNXNTO__
+        const auto status = target == acquired_ns
+            ? sleep_at_acquisition(target, deadline)
+            : clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline, nullptr);
+#else
         const auto status = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline, nullptr);
+#endif
         if (status && status != EINTR)
             throw std::system_error(status, std::generic_category(), "replay clock_nanosleep");
     }
