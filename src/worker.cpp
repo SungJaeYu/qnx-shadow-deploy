@@ -114,9 +114,13 @@ int main(int argc, char** argv) {
         initialized = true; previous_ns = sample.acquired_ns;
         const EstimateReply reply{estimate, estimate_reply_footer};
 #ifdef SHADOW_FIXTURE_REPLY_DELAY_MS
-        // Let the deployment-hook test acquire its four readiness receipts first.
-        if (sample.sequence > 4)
-            wait_monotonic_until(monotonic_ns() + SHADOW_FIXTURE_REPLY_DELAY_MS * 1'000'000ULL);
+        // Keep the four readiness receipts unpaced. For the paced fixture,
+        // avoid sleep wakeup latency competing with the broker's IPC deadline.
+        if (sample.sequence > 4) {
+            const auto reply_at_ns = monotonic_ns() + SHADOW_FIXTURE_REPLY_DELAY_MS * 1'000'000ULL;
+            while (monotonic_ns() < reply_at_ns) {
+            }
+        }
 #endif
 #ifdef __QNXNTO__
         // A timed-out caller can make MsgReply fail; the supervisor retires that child.
