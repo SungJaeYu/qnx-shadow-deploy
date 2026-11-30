@@ -12,6 +12,8 @@ ShadowDeploy lets QNX engineers qualify a sensor-processing update alongside a r
 
 Start with the [vehicle and mobile-robot field trial](docs/field-comparison.md). Build your own C++ filter, replay measured speed and angular-rate data, and see whether the candidate qualifies while the incumbent keeps every output. On a recorded drive the broker caught a reversed axis at sequence 20 and an independent host receiver still received 60/60 incumbent outputs on time. [Measured results](docs/evidence/field-comparison.md)
 
+For a single measured quantity, start with the [copyable scalar replay project](docs/application-contracts.md#compare-a-recording-with-two-application-builds). It builds two stateful workers under an application-owned contract and compares them on a short CSV.
+
 With the motion kit installed, `python3 motion-kit/host/compare.py motion.csv capture` runs the comparison and verifies receiver receipts. Open `capture/comparison.json` in the Workbench to inspect the verdict and the fields at the first failure. [Build and recording import commands](docs/field-comparison.md#run-on-the-host)
 
 Use a settings file for scalar measurements such as temperature, or link a C or C++ adapter for structured messages such as a digital interlock. Both paths use the broker's replay, qualification, authority and rollback. [Application integration guide and runnable examples](docs/application-contracts.md)

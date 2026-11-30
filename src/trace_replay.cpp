@@ -56,7 +56,23 @@ int replay_trace(const char* profile, const char* path, const char* ready_path) 
         if (!line.empty() && line.back() == '\r') line.pop_back();
         return true;
     };
-    if (!read_line() || line != header) throw std::invalid_argument("expected CSV header " + header);
+    if (!read_line() || line != header) {
+        const std::string prefix = "source_ns,";
+        const auto bracket = line.find('[', prefix.size());
+        if (line.compare(0, prefix.size(), prefix) == 0 && bracket != std::string::npos &&
+            bracket + 1 < line.size() && line.back() == ']' && line.find(',', prefix.size()) == std::string::npos) {
+            const auto name = line.substr(prefix.size(), bracket - prefix.size());
+            const auto tag = line.substr(bracket + 1, line.size() - bracket - 2);
+            const auto expected_name = app.scalar() ? app.quantity : "payload_hex";
+            if (name != expected_name)
+                throw std::invalid_argument("CSV unknown field '" + name + "'. Expected '" + expected_name + "'");
+            const auto expected_tag = app.scalar() ? app.unit : app.id;
+            const auto kind = app.scalar() ? "unit" : "payload contract";
+            throw std::invalid_argument(std::string("CSV ") + kind + " mismatch for " + name +
+                                        ": got '" + tag + "', expected '" + expected_tag + "'");
+        }
+        throw std::invalid_argument("expected CSV header " + header);
+    }
     std::uint64_t first = 0, previous = 0, origin = 0;
     unsigned count = 0;
     while (read_line()) {
@@ -69,8 +85,10 @@ int replay_trace(const char* profile, const char* path, const char* ready_path) 
             throw error("expected one timestamp and one value, maximum 1000000 records");
         std::uint64_t source_ns = 0;
         const auto time = std::from_chars(line.data(), line.data() + comma, source_ns);
-        if (time.ec != std::errc{} || time.ptr != line.data() + comma || (count > 1 && source_ns <= previous))
-            throw error("expected strictly increasing unsigned source_ns");
+        if (time.ec != std::errc{} || time.ptr != line.data() + comma)
+            throw error("expected unsigned source_ns");
+        if (count > 1 && source_ns <= previous)
+            throw error("nonmonotonic source_ns. Expected a timestamp greater than the previous row");
         const auto field = line.substr(comma + 1);
         Payload bytes{};
         double value = 0;
