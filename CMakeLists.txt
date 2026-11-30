@@ -128,6 +128,11 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME motion-input-adapters COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/motion_input_adapters.py)
+    add_executable(observation-worker tests/observation_worker.cpp)
+    target_link_libraries(observation-worker PRIVATE shadow_application_wire)
+    add_test(NAME observe-comparison COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/observe_comparison.py $<TARGET_FILE_DIR:shadow-demo>)
+    set_tests_properties(observe-comparison PROPERTIES TIMEOUT 75)
     add_test(NAME field-comparison COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/field_comparison.py ${CMAKE_COMMAND} $<TARGET_FILE_DIR:shadow-demo>)
     set_tests_properties(field-comparison PROPERTIES TIMEOUT 240)
