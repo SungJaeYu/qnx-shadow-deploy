@@ -160,6 +160,39 @@ class FieldComparison(unittest.TestCase):
             self.assertEqual(json.loads(stdout.splitlines()[-1])["input_error"], "application_input_stale")
             self.assertEqual(receiver.read(), b"")
 
+    def test_failed_broker_bounds_drain_after_receiver_readiness(self):
+        profile = self.root / "stalled-receiver.conf"
+        settings = (ROOT / "examples/temperature/profile.conf").read_text().replace("continuous", "observe")
+        profile.write_text(test_schedule(settings, self.period_ms, self.period_ms - 25))
+        trace = self.root / "stalled-receiver.csv"
+        period_ns = self.period_ms * 1_000_000
+        trace.write_text("source_ns,enclosure_temperature[degC]\n"
+                         f"0,20\n{period_ns},20\n{2 * period_ns},20\n{8 * period_ns},20\n")
+
+        receiver = self.root / "stalled-receiver"
+        receiver.write_text(
+            f"#!{sys.executable}\n"
+            "import os, signal, sys, time\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "os.write(3, b'ready\\n')\n"
+            "os.close(3)\n"
+            "print(sys.stdin.readline(), end='', flush=True)\n"
+            "time.sleep(7)\n"
+        )
+        receiver.chmod(0o755)
+        capture = self.root / "stalled-receiver-capture"
+        run = subprocess.run(["sh", ROOT / "examples/run_comparison.sh", BIN / "shadow-demo",
+                              receiver, profile, BIN / "shadow-scalar-worker",
+                              BIN / "temperature.manifest", trace, capture],
+                             text=True, capture_output=True, timeout=12)
+        self.assertEqual(run.returncode, 5, run.stderr)
+        self.assertIn("Timed out draining comparison evidence", run.stderr)
+        self.assertFalse(list(capture.glob(".pipes.*")))
+        rows = [json.loads(line) for line in (capture / "telemetry.jsonl").read_text().splitlines()]
+        self.assertEqual(rows[-1]["input_error"], "application_input_timeout")
+        receipt = json.loads((capture / "authority.receipts").read_text())
+        self.assertEqual(receipt["sequence"], 1)
+
     def test_scalar_ingress_and_rejections(self):
         profile = self.root / "temperature.conf"
         settings = (ROOT / "examples/temperature/profile.conf").read_text().replace("continuous", "observe")
