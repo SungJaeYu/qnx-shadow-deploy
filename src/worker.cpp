@@ -113,6 +113,11 @@ int main(int argc, char** argv) {
         if (inject && mode == "semantic-bias") estimate.position_m += 3.0;
         initialized = true; previous_ns = sample.acquired_ns;
         const EstimateReply reply{estimate, estimate_reply_footer};
+#ifdef SHADOW_FIXTURE_REPLY_DELAY_MS
+        // Let the deployment-hook test acquire its four readiness receipts first.
+        if (sample.sequence > 4)
+            std::this_thread::sleep_for(std::chrono::milliseconds(SHADOW_FIXTURE_REPLY_DELAY_MS));
+#endif
 #ifdef __QNXNTO__
         // A timed-out caller can make MsgReply fail; the supervisor retires that child.
         if (MsgReply(rcvid, estimate_reply_status, &reply, sizeof(reply)) == -1) {
