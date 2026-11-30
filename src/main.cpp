@@ -821,6 +821,16 @@ int main(int argc, char** argv) {
         };
         std::unique_ptr<WorkerProcess> candidate;
         if (!live) candidate = std::make_unique<WorkerProcess>(worker, candidate_mode, fault_after, candidate_launch);
+        // Keep the executor alive until the stager has cancelled and drained.
+        std::unique_ptr<StagingExecutor> staging_executor;
+#ifdef __QNXNTO__
+        std::uint64_t staging_prestart_ns = 0;
+        if (live) {
+            const auto prestart_ns = monotonic_ns();
+            staging_executor = StagingExecutor::try_start();
+            staging_prestart_ns = monotonic_ns() - prestart_ns;
+        }
+#endif
         std::unique_ptr<CandidateStager> stager;
         std::deque<ServiceSample> history;
         Commands commands;
@@ -848,7 +858,7 @@ int main(int argc, char** argv) {
             try {
                 stager = std::make_unique<CandidateStager>(path,
                     std::vector<ServiceSample>(history.begin(), history.end()), contract, candidate_launch, generation,
-                    store ? &*store : nullptr);
+                    store ? &*store : nullptr, staging_executor.get());
             } catch (const std::system_error&) {
                 supervisor.reject_staging("staging_thread_unavailable");
                 return true;  // The admitted generation receives a normal rejection on this sample.
@@ -920,6 +930,12 @@ int main(int argc, char** argv) {
             artifact_json(out, &incumbent.identity);
         }
         if (qnx_guest_profile) out << ",\"candidate_launch_profile\":\"qnx-guest-16-mib\"";
+#ifdef __QNXNTO__
+        if (live) {
+            out << ",\"staging_execution\":\"" << (staging_executor ? "prestarted" : "on-demand-fallback") << '"'
+                << ",\"staging_prestart_ns\":" << staging_prestart_ns;
+        }
+#endif
         if (!trace.empty()) out << ",\"input_source\":\"sensor-trace-mm\"";
         if (range_input) out << ",\"input_source\":\"live-range-mm\"";
         if (application_input) out << ",\"input_source\":\"application-pipe\"";
@@ -961,8 +977,8 @@ int main(int argc, char** argv) {
                 commit_authorized = false;
             }
             // Observe completed preparation and transfer ownership only at an input boundary.
-            if (stager) {
-                staging_status = stager->status();
+            if (stager && (!staging_executor || stager->try_status(staging_status))) {
+                if (!staging_executor) staging_status = stager->status();
                 if (supervisor.phase() == Phase::warming) {
                     if (durable && staging_status.error.empty() && monotonic_ns() >= stage_deadline_ns) {
                         staging_status.error = "state_preparation_timeout";

@@ -8,6 +8,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <thread>
+#include <system_error>
 #include <signal.h>
 #include <unistd.h>
 
@@ -67,6 +68,36 @@ void check_native_direct_exchange(const std::string& worker_path) {
 }
 #endif
 
+std::thread fail_staging_thread(std::function<void()>) {
+    throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+}
+
+void check_staging_executor() {
+    CHECK(!StagingExecutor::try_start(fail_staging_thread));
+    auto executor = StagingExecutor::try_start();
+    CHECK(executor);
+    std::promise<void> release;
+    auto unblock = release.get_future().share();
+    auto first = executor->submit([unblock] { unblock.wait(); });
+    const bool rejected_while_busy = !executor->submit([] {}).valid();
+    release.set_value();
+    CHECK(rejected_while_busy && first.valid());
+    first.get();
+
+    // A completion releases the slot before the observer can retry.
+    for (unsigned index = 0; index < 32; ++index) {
+        auto next = executor->submit([] {});
+        CHECK(next.valid());
+        next.get();
+    }
+
+    bool finished = false;
+    auto final = executor->submit([&finished] { finished = true; });
+    CHECK(final.valid());
+    executor.reset();
+    CHECK(finished && final.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
+}
+
 void check_qnx6_options_reply() {
     using detail::check_qnx6_mount_options;
     using detail::Qnx6MountOptions;
@@ -93,6 +124,7 @@ int main(int argc, char** argv) {
     } cleanup{path, directory};
     try {
         check_qnx6_options_reply();
+        check_staging_executor();
         char* resolved = realpath(argv[0], nullptr);
         if (!resolved) throw std::runtime_error("Cannot resolve test worker path");
         const std::string executable = resolved;
@@ -135,19 +167,39 @@ int main(int argc, char** argv) {
         reject(std::string(4097, 'x'), "manifest_not_bounded_regular_file");
         save(valid);
         Sample initial; initial.sequence = 1; initial.acquired_ns = 100000000; initial.position_m = 10;
-        CandidateStager stager(path, {initial}, Contract{});
-        // Producer outruns the blocked startup deterministically. No input may be
-        // silently evicted to let an incompletely prepared candidate become ready.
-        for (unsigned i = 2; i <= history_capacity + 2; ++i) {
-            auto sample = initial; sample.sequence = i; sample.acquired_ns *= i; stager.enqueue(sample);
+        auto executor = StagingExecutor::try_start();
+        CHECK(executor);
+        {
+            CandidateStager stager(path, {initial}, Contract{}, WorkerLaunch::standard, 1, nullptr, executor.get());
+            // Producer outruns the blocked startup deterministically. No input may be
+            // silently evicted to let an incompletely prepared candidate become ready.
+            for (unsigned i = 2; i <= history_capacity + 2; ++i) {
+                auto sample = initial; sample.sequence = i; sample.acquired_ns *= i; stager.enqueue(sample);
+            }
+            CHECK(stager.status().error == "replay_backlog_overflow");
+            CHECK(!stager.take_if_ready(history_capacity + 2).worker);
+            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+            while (!stager.status().done && std::chrono::steady_clock::now() < end)
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            CHECK(stager.status().done);
+            CHECK(stager.status().error == "replay_backlog_overflow");
         }
-        CHECK(stager.status().error == "replay_backlog_overflow");
-        CHECK(!stager.take_if_ready(history_capacity + 2).worker);
-        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(4);
-        while (!stager.status().done && std::chrono::steady_clock::now() < end)
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        CHECK(stager.status().done);
-        CHECK(stager.status().error == "replay_backlog_overflow");
+        save(replace("executable=" + executable, "executable=" + worker_path));
+        {
+            CandidateStager retry(path, {initial}, Contract{}, WorkerLaunch::standard, 2, nullptr, executor.get());
+            const auto ready_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+            PreparedCandidate prepared;
+            while (!prepared.worker && std::chrono::steady_clock::now() < ready_deadline) {
+                CHECK(retry.status().error.empty());
+                prepared = retry.take_if_ready(initial.sequence);
+                if (!prepared.worker) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            CHECK(prepared.worker && prepared.artifact.identity.generation == 2);
+        }
+        {
+            CandidateStager cancelled(path, {initial}, Contract{}, WorkerLaunch::standard, 3, nullptr, executor.get());
+            cancelled.cancel();
+        }
         std::cout << "PASS immediate worker retirement, manifest admission and bounded replay overflow\n";
         return 0;
     } catch (const std::exception& error) {
