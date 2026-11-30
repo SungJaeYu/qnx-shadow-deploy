@@ -230,7 +230,7 @@ Capture the serial session on the Mac, for example with `script -q serial-origin
 
 - [x] Record package inventory, existing compiler metadata, guest OS version and exact QEMU configuration.
 - [x] Match all installed package versions to the cached 8.0.6 release definition and inspect guest provenance.
-- [ ] Reproduce installation with QSC 2.0.4+ on a supported x86-64 host and capture a fresh compiler transcript.
+- [ ] Reproduce installation with QSC 2.0.4+ on a supported x86-64 host and capture a fresh compiler transcript. QSC 2.0.4 and a new Conservative baseline were verified on [GCP Ubuntu Server 24.04.5](evidence/qnx-gcp-host-2026-11-30.md). For an Ubuntu development host listed by QNX, select the **Desktop** edition.
 - [x] Compile every target with warnings treated as errors.
 - [x] Run target policy/staging tests, all eleven functional scenarios and late artifact attachment.
 - [x] Exercise cancel/retry, replay failure and backlog overflow; record baseline PID continuity in live runs.
