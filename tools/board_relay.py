@@ -11,7 +11,7 @@ MAX_SEQUENCE = 1_000_000
 MAX_BROWSER_SEQUENCE = 2**53 - 1  # Largest exact integer in the browser JSON consumer.
 
 
-def frames(stream):
+def frames(stream, *, skip_console=False):
     """Yield (row, error) per newline-delimited frame with bounded reads."""
     while line := stream.readline(MAX_FRAME_BYTES + 1):
         if len(line) > MAX_FRAME_BYTES:
@@ -22,6 +22,8 @@ def frames(stream):
         if not line.endswith(b"\n"):
             yield None, "malformed"
             break
+        if skip_console and not line.lstrip().startswith(b"{"):
+            continue
         try:
             row = json.loads(line.decode("utf-8"), parse_float=finite_float, parse_constant=finite_float)
             if not isinstance(row, dict):
@@ -84,13 +86,14 @@ class BoardRelay:
         self.oversize = 0
         self.complete = False
 
-    def consume(self, stream):
+    def consume(self, stream, *, serial=False):
         with self.lock:
             self.upstream = "connected"
-            # A fresh reader must establish identity with metadata before samples.
-            established = False
+        # A fresh reader must establish identity with metadata before samples.
+        established = False
+        checkpoint = 0
         try:
-            for row, error in frames(stream):
+            for row, error in frames(stream, skip_console=serial):
                 with self.lock:
                     if error:
                         if error == "oversize":
@@ -98,13 +101,30 @@ class BoardRelay:
                         else:
                             self.malformed += 1
                     elif row.get("type") == "meta" and valid_meta(row):
+                        if serial:
+                            producer = row.get("producer_run_id")
+                            if not producer:
+                                self.malformed += 1
+                                continue
+                            if self.meta and producer == self.meta.get("producer_run_id"):
+                                if row != self.meta:
+                                    self.malformed += 1
+                                elif not established:
+                                    checkpoint = self.sequence
+                                    established = True
+                                continue
+                            checkpoint = 0
                         self.run_id = uuid.uuid4().hex
                         self.meta = row
                         self.rows.clear()
                         self.sequence = self.sequence_gaps = self.evicted = 0
                         self.complete = False
                         established = True
-                    elif not established or self.complete:
+                    elif not established:
+                        self.malformed += 1
+                    elif serial and self._serial_replay(row, checkpoint):
+                        continue
+                    elif self.complete:
                         self.malformed += 1
                     elif not self._append(row):
                         self.malformed += 1
@@ -114,6 +134,18 @@ class BoardRelay:
             return
         with self.lock:
             self.upstream = "disconnected"
+
+    def _serial_replay(self, row, checkpoint):
+        kind = row.get("type")
+        if self.complete and kind == "summary" and self.rows and self.rows[-1] == row:
+            return True
+        if not checkpoint:
+            return False
+        if kind == "sample":
+            return integer(row.get("sequence"), 1, checkpoint)
+        if kind == "deployment":
+            return integer(row.get("after_sequence"), 0, checkpoint)
+        return False
 
     def _append(self, row):
         kind = row.get("type")

@@ -44,6 +44,65 @@ Open the printed loopback URL and select **Watch board stream**. Use `cat` in pl
 - Board charts break across sequence gaps. Download is available for a completed snapshot with no sample gaps or row evictions. Use the original target spool for complete evidence when the snapshot has losses. EOF without a summary leaves the run incomplete. With `tail -f`, the upstream stays connected until the tail/SSH reader exits, even after a summary.
 - Browser requests do not drive the producer or the stdin reader. A slow SSH reader can stall its own tail. A slow or disconnected HTTP viewer can stall only its bounded request, which has a two-second socket timeout. This workflow uses a finite independent spool. Broker stdout still writes synchronously and can be delayed by local filesystem pressure. Producer-side telemetry isolation belongs to issue #4. Keep the spool on a dedicated path with sufficient space and preserve it separately from relay snapshots.
 
+## Watch the Pi 4B over USB–UART
+
+Use the Pi 4B debug image console on `/dev/ser1` and a 3.3 V USB–UART
+adapter. Connect ground and cross TX with RX. Leave the adapter's power
+lead disconnected. The serial settings are **115200 baud, 8 data bits,
+no parity, 1 stop bit, no hardware or software flow control**.
+
+From the Pi shell, copy `tools/pi4/stream-uart.sh` to a writable target
+path. Start a separate producer, an independent authority receiver,
+and a local telemetry spool. For example, in the directory containing
+the target executables:
+
+```sh
+umask 077
+run=/tmp/shadow-uart-001
+mkdir "$run"
+mkfifo "$run/authority.fifo" "$run/telemetry.fifo"
+./shadow-receive-authority < "$run/authority.fifo" > "$run/authority.receipts" &
+cat "$run/telemetry.fifo" > "$run/run.jsonl" &
+(
+  sleep 5
+  exec ./shadow-demo --worker ./shadow-worker --scenario rollback \
+    --samples 180 --period-ms 200 --deadline-ms 150 --output-fd 3 \
+    3> "$run/authority.fifo" > "$run/telemetry.fifo" 2> "$run/broker.stderr"
+) &
+sh /tmp/stream-uart.sh "$run/run.jsonl" > /dev/ser1 &
+uart_forwarder=$!
+```
+
+The short delay gives you time to switch terminal applications. The UART
+forwarder reads the independent spool and can lag or fail without blocking
+the broker's authoritative output. When finished, return to the Pi shell
+and run `kill "$uart_forwarder"`. Preserve the spool and authority receipts.
+
+Close any serial terminal that has the Mac device open. Find the
+adapter's `/dev/cu.*` path and start the workbench:
+
+```sh
+python3 tools/serve.py --board-serial /dev/cu.usbserial-XXXX --board-source pi4b-lab
+```
+
+Open the printed URL and select **Watch board stream**. The source
+label identifies the attached board and the metadata shows the QNX IPC
+backend and producer run ID. The receiver ignores boot and shell lines
+that do not start with a JSON object, accepts CRLF, and validates the
+same JSONL records as the stdin relay. The UART reader sends no commands.
+
+The Pi forwarder repeats the first metadata record and, once available,
+the terminal summary. It forwards only newly appended complete lines
+from the finite local spool. After a Mac disconnect, the workbench
+retries the configured device path and requires metadata before using
+samples from the new connection. Reconnecting to the same producer
+retains its relay window and prior gap count. Samples and deployment
+events at or below the last accepted sample sequence are omitted during
+backfill. A new producer ID starts a fresh run. Bytes lost while the
+cable is disconnected can leave gaps in the live window. The producer's
+spool is the record for those samples. If macOS assigns a different
+device path to the adapter, restart the workbench with that path.
+
 ## Drive a demonstration LED
 
 The LED consumer runs separately from the broker and takes broker JSONL on stdin. Copy `tools/led_events.py` and `tools/board_relay.py` into the same target directory to run it on a QNX image with Python 3.9 or newer. Dry-run emits JSON on transitions.

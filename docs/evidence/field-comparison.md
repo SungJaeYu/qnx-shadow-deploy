@@ -106,6 +106,24 @@ The instrumented timeout at sequence 27 followed a 199.573 ms source interval. R
 
 The enabled producer uses an interruptible `nanosleep` loop and retains wake and write timestamps. The disabled producer uses `std::this_thread::sleep_for`. This changes how the producer waits even though the requested source schedule and broker budgets are the same. The uninstrumented attempts also ran on a separate boot and have no paired journal. The groups support the recorded outcomes and the causal boundary in the joined trace. Earlier Linux, macOS-hosted QEMU and uninstrumented guest captures remain separate observations.
 
+## Physical QNX Raspberry Pi 4B
+
+The Pi ran QNX 8.0.0 AArch64LE. The relocated `1282997` kit used the guarded runner and the strict 100 ms period, 100 ms arrival wait and 65 ms deadline. The kit identity, `rmdir` preflight and QNX shell probe are recorded in the [relocated kit evidence](relocatable-motion-kit.md). All three runs used the pinned recording windows and independent incumbent receiver. Producer diagnostics were disabled.
+
+| Trial | Acquired / planned | Verdict and first failure | On-time incumbent receipts | Skipped nominal slots | Max decision / acquisition-to-receiver |
+| --- | ---: | --- | ---: | ---: | ---: |
+| KITTI-360 stock | 60/60 | Eligible at 12 | 60/60 | 2 | 1.111 / 1.156 ms |
+| Same car trace, reversed input axis | 60/60 | Rejected at 20 | 60/60 | 2 | 1.091 / 1.135 ms |
+| NCLT stock | 26/60 | Incomplete, input timeout at 27 | 26/26 acquired | 6 | 1.065 / 1.122 ms |
+
+At car sequence 20, the candidate returned −0.340402 rad/s for a +0.340402 rad/s upward angular-rate input. The residual was 0.680804 rad/s against the 0.35 rad/s recorded limit. All car receipts remained incumbent-owned. NCLT reported candidate eligibility at sequence 12, then stopped at sequence 27 after a 199.573 ms source interval. All 26 acquired incumbent outputs were timely, and 34 planned inputs remained unprocessed. The cause of this timeout remains open for the physical target.
+
+| Physical capture archive | SHA-256 |
+| --- | --- |
+| `p57-car-stock.tar.gz` | `ece5fdaf931d3815742af6e19472b324c3dc054d32a4c2c9795b46260da9850b` |
+| `p57-car-axis.tar.gz` | `343203c39f7f5373534c21ab704272415184ceaedd15fb8db6462aed597ad41a` |
+| `p57-robot-stock.tar.gz` | `bcc802a998cede53d651b0279ce77ad35affecd3925797b9472a8e18634e558c` |
+
 ## Reproduce the rejection
 
 Generate `car.csv` using the [trial guide](../field-comparison.md). The regression worker deliberately reverses the angular axis beginning at sequence 20. It builds as a replacement application candidate.
@@ -123,3 +141,28 @@ python3 axis-kit/host/compare.py car.csv axis-capture
 The final command returns 1 for a verified candidate rejection. Source frame 1019 is replay sequence 20. The initial replay and scheduling can affect the first eligibility sequence on a different machine.
 
 The hosted macOS 15 runner stopped a separate functional fixture on stale input. With the original recorded timestamps, the producer measured a 151.368 ms late wake on one scalar input, above the configured 45 ms IPC freshness cutoff. The motion profile also saw a stale acquisition. The macOS functional fixtures use a 500 ms source interval and 475 ms deadline to exercise worker semantics on that runner. A separate regression uses the original 100/65 ms motion timing, feeds an explicitly stale acquisition and requires zero authoritative outputs. The shipped profile and the two measured Linux input streams retain their original timing. [Hosted failure log](https://github.com/SungJaeYu/qnx-shadow-deploy/actions/runs/46319333496/job/141523545881)
+
+## Failure explanations from recorded comparisons
+
+The offline CLI at revision `25bbfe8` processed native QNX x86-64 guest
+captures and a separate host scalar capture. The 480-pixel-wide Chrome
+Workbench displayed the same guest verdicts, failure sequences, reasons,
+and detail lines. The following outcomes distinguish an incorrect estimate,
+a late candidate exchange, incomplete qualification, input loss, and late
+delivery. Times use the monotonic clock of the capture target.
+
+| Capture | Verdict | First affected sample | Explanation |
+| --- | --- | --- | --- |
+| Guest reference | Eligible | — | The independent receiver recorded 20 of 20 incumbent outputs. |
+| Guest reversed yaw axis | Rejected | 20 | The yaw-rate residual reached 0.680804 rad/s against the 0.35 rad/s limit. The incumbent supplied all 60 receipts. |
+| Guest delayed candidate fixture | Rejected | 20 | Candidate exchange took 56.010 ms against the 48.750 ms IPC cutoff. The incumbent receipt arrived in 8.371 ms against the 65 ms decision deadline. |
+| Guest delayed receiver fixture | Incomplete | 20 | The receiver observed the selected output 163.738 ms after acquisition against the 65 ms deadline. All 60 receipts were present. |
+| Guest short recording | Insufficient evidence | Unavailable | All eight inputs had receipts. The recording ended before the qualification window completed. |
+| Guest robot recording | Incomplete | 27 | The input wait timed out. The receiver recorded all 26 acquired inputs in the 60-sample recording. |
+| Host scalar regression | Rejected | 14 | Candidate temperature was 25.5 °C and the measurement was 26 °C. This was the third consecutive residual over 0.05 °C. The incumbent supplied 18 of 18 receipts. |
+
+Run `python3 tools/comparison_report.py CAPTURE --json` on a host with
+the capture’s telemetry and authority receipts. Open the resulting file
+with **Open a recording** in the Workbench. The candidate-delay and
+receiver-delay fixtures deliberately inject different faults. Neither
+measurement estimates the fault frequency of the production workers.
