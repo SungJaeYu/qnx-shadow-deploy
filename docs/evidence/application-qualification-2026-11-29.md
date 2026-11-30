@@ -171,6 +171,36 @@ All 20 attempts had empty producer journals and telemetry streams, with no recor
 
 Every attempt returned analyzer exit 1 with scenario fail and timing incomplete. No acquisition-to-decision, write-return or receipt distribution is available, and none of the intended deployment or fault transitions was exercised. This archive is retained separately from the earlier seven range captures and any subsequent collector repeats. [Pi qualification issue](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/5).
 
+#### Pi 4 matched collector recovery, November 30–December 1
+
+The follow-up preserved the preceding stock startup failures. The operator
+verified the AArch64 kit from clean revision
+`5971191fef3bd7e5f2912309954b0d03dadde93e` on the physical QNX 8.0.0
+Pi. The existing QNX6 volume at `/issue5-ram` was backed by `/dev/ram0`.
+The board lacked the random devices, qcrypto configuration and socket service.
+The operator staged the collector and licensed runtime in a fresh RAM
+directory. Each transfer piece and the assembled archive passed a target
+checksum check. The following SHA-256 values identify the host archives.
+
+| Staged archive | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `kit-5971191.tar.gz` | 365677 | `7604189e5095d253701b8189664a4207a732eb1da8a54b7e680e24a2f7a25591` |
+| `io-sock-overlay.tar.gz` | 2504257 | `5c0343a3fa29827b7a9959badb4a719fa198838aa13ea0228e1e2d6eabd9d7f9` |
+| `random-runtime-only.tar.gz` | 2059473 | `bd16222c37bb721e507a1ca31570b3b91a16740d241d3c12ee15113ec6ab6e3d` |
+
+The original UART uploader mistook an echoed READY token for a receiver
+acknowledgment. The replacement waited for a complete marker line and
+verified each block before appending it. All three archives were reconstructed.
+
+The next preflight stalled before the socket service started. An operator
+helper had issued a bare `ln` with a top-level `exit 1` on failure. The
+image supplied the Toybox applet but lacked the bare command. Its startup
+script launched one serial shell without a respawning login service.
+Subsequent UART traffic consisted of the previous telemetry forwarder's
+terminal records. No command acknowledgment or post-failure process
+snapshot was available to confirm the shell's exit. The board remained
+powered to preserve RAM. This attempt collected no new performance samples.
+
 ## Earlier evidence and open limits
 
 The original `7be1db5084f6f352e634487748c6898546f94217` host captures are retained separately. At 50/30, an initial crash case stopped on stale input after 53 receipts; a failed saturation attempt retained 119 receipts and recorded 113 telemetry drops. The reviewed reruns captured 80 receipts before the injected kill, then 20 after restart, and 512/512 independent receipts while telemetry dropped by 503 records. The three idle and three loaded 20/10 runs each stopped on stale input after two to four receipts. Those are earlier-runtime measurements.
