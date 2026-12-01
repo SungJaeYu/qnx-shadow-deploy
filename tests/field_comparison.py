@@ -93,6 +93,30 @@ class FieldComparison(unittest.TestCase):
             self.assertEqual(rerun.returncode, 2)
             self.assertEqual(json.loads(rerun.stdout)["verdict"], "incomplete")
 
+    def test_gyro_presence_change_preserves_speed_handoff_limit(self):
+        for name, before, after in (("gyro-returns", 1, 3), ("gyro-drops", 3, 1)):
+            with self.subTest(name=name):
+                trace = self.root / (name + ".csv")
+                capture = self.root / name
+                # The last two readings put both filter outputs within the 0.8 m/s
+                # input residual, but the candidate exceeds the step from the
+                # previous incumbent output at both fixture sample rates.
+                speeds = [10.0] * 18 + [10.8, 9.07]
+                with trace.open("w") as stream:
+                    print("source_ns,payload_hex[ego-motion-v1]", file=stream)
+                    for index, speed in enumerate(speeds):
+                        mask = after if index == len(speeds) - 1 else before
+                        packet = struct.pack("<ddBI", speed, 0.0, mask, 0)
+                        print(f"{123 + index * self.period_ms * 1_000_000},{packet.hex()}", file=stream)
+                run = subprocess.run([sys.executable, self.kit / "host/compare.py", trace, capture],
+                                     text=True, capture_output=True, timeout=25)
+                self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+                report = json.loads((capture / "comparison.json").read_text())
+                self.assertTrue(report["eligible_sequences"])
+                self.assertEqual(report["first_failure"]["sequence"], len(speeds))
+                self.assertEqual(report["first_failure"]["reason"], "switch_discontinuity")
+                self.assertEqual(report["incumbent_receipts"], len(speeds))
+
     def test_relocated_reference_and_preflight(self):
         kit = self.kit / "share/shadowdeploy/ego_motion"
         capture = self.root / "reference capture"

@@ -13,7 +13,7 @@
 - [x] Boot the existing image and validate native policy/staging, eleven functional scenarios and live deployment.
 - [x] Inventory 260 SDK packages and match five guest runtime build IDs to installed assets.
 - [x] Match all 260 installed package versions to the cached 8.0.6 release definition; match the guest kernel package and 164 distinct guest build IDs.
-- [ ] Reproduce the installation with QSC 2.0.4+ on a supported x86-64 host; the observed Mac QSC 1.7 installation is not vendor-supported.
+- [x] Reproduce the QNX SDP 8.0.6 installation with QSC 2.0.4 on GCP x86-64 Ubuntu 24.04.5 with the full Desktop package. The [build and guest validation record](evidence/qnx-gcp-host-2026-11-30.md) retains the shared-header verifier exit and the earlier Server trial.
 
 ## Milestone 2: Deploy into an already-running service
 

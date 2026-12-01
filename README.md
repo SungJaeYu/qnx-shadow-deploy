@@ -25,7 +25,13 @@ On QNX, unpack the matching [target kit](docs/field-comparison.md) and run from 
 sh bin/compare.sh /data/reference-capture
 ```
 
-Copy the capture to the analysis host and run `python3 motion-kit/host/comparison_report.py reference-capture`. Open a JSON report in the Workbench to inspect the verdict. The QNX guest reference run qualified with 20/20 incumbent receipts. On the recorded car input, the reversed-axis candidate failed at sample 20 with a 0.680804 rad/s residual against a 0.35 rad/s limit. The incumbent kept authority, with 60/60 independent receipts. Edit the yaw-rate limit in `motion-fields.json` and rebuild to try a different rule. [Recorded field comparisons](docs/evidence/field-comparison.md)
+Copy the capture to the analysis host and create the Workbench report.
+
+```sh
+python3 motion-kit/host/comparison_report.py reference-capture --json > reference-comparison.json
+```
+
+Open `reference-comparison.json` in the Workbench to inspect the verdict. The QNX guest reference run qualified with 20/20 incumbent receipts. On the recorded car input, the reversed-axis candidate failed at sample 20 with a 0.680804 rad/s residual against a 0.35 rad/s limit. The incumbent kept authority, with 60/60 independent receipts. Edit the yaw-rate limit in `motion-fields.json` and rebuild to try a different rule. [Recorded field comparisons](docs/evidence/field-comparison.md)
 
 For a single measured quantity, start with the [copyable scalar replay project](docs/application-contracts.md#compare-a-recording-with-two-application-builds). The [independent developer trial](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/49) has a 30-minute target after SDK and QEMU setup. Measured onboarding time is pending.
 
