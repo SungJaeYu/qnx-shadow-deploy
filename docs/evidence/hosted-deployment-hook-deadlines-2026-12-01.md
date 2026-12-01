@@ -161,3 +161,77 @@ generation. Join `summary.json`'s terminal sample sequence to a matching
 `acquired_ns` from each timing mark. The decision deadline is four thirds
 of the IPC budget, where the latter equals `ipc_deadline_ns - acquired_ns`.
 Peer intervals overlap if each starts before the other ends.
+
+## Direct single-worker exchange experiment
+
+A Darwin-only prototype at `2d93c6d` reused the existing direct exchange
+when the broker had one live worker. With two live workers it still
+dispatched concurrently and collected both futures. The same decision
+and IPC budgets, hook assertions, and output policy applied. The prototype
+removes a thread dispatch and promise handoff from single-worker live
+exchange, while keeping the idle dispatch thread available. It does not
+change how Darwin pipe polling or host scheduling behaves.
+
+The [paired macOS sanitizer experiment](https://github.com/SungJaeYu/qnx-shadow-deploy/actions/runs/46554200819)
+used two independent `macos-15` runners. The first ran base `ebbc86e` then
+direct `2d93c6d`. The second reversed that order. Each runner built both
+sources independently, ran widths 1, 6, and 12 with the same fixtures and
+all-broker phase tracing, then ran focused CTest suites. The harness and
+artifact instructions are at `670ea16` on `investigation/63-darwin-direct`.
+The artifact directories retain each arm's source SHA, runner provenance,
+strict fixture result, and sample and phase records.
+
+| Arm and target generation | Width 1 passed / exact / other | Width 6 passed / exact / other | Width 12 passed / exact / other | All terminal broker stops |
+| --- | ---: | ---: | ---: | ---: |
+| Base, gen. 2 | 2 / 0 / 0 | 10 / 1 / 1 | 0 / 3 / 21 | 26 |
+| Direct, gen. 2 | 2 / 0 / 0 | 12 / 0 / 0 | 19 / 0 / 5 | 4 |
+| Base, gen. 3 | 2 / 0 / 0 | 10 / 0 / 2 | 12 / 0 / 12 | 14 |
+| Direct, gen. 3 | 2 / 0 / 0 | 10 / 1 / 1 | 10 / 1 / 13 | 14 |
+
+| Arm and target generation | Stops before target generation | Stops in target generation |
+| --- | --- | --- |
+| Base, gen. 2 | 17 decision; 2 baseline | 5 decision; 2 baseline |
+| Direct, gen. 2 | 2 decision | 2 decision after commit |
+| Base, gen. 3 | 13 decision | 1 candidate |
+| Direct, gen. 3 | 8 decision; 2 baseline; 1 no valid fallback | 2 decision; 1 candidate |
+
+Here decision, baseline and candidate denote the corresponding
+`*_deadline_exceeded` reason. A broker can stop after the tested hook has
+already returned success. Two initially passing direct gen. 2 trials
+stopped after commit during candidate-only direct exchange. Their selection
+timestamps were 109.943 and 111.393 ms against a 40 ms decision deadline. Both IPC
+exchanges began within 0.319 ms of acquisition and returned after 109 ms.
+
+Both exact gen. 3 failures on the direct arm were in the existing
+two-worker asynchronous path. Baseline and candidate both reported
+`deadline_exceeded` against the 112.5 ms IPC budget. The decision deadline
+of 150 ms fell between worker completion and broker observation, as shown
+by these offsets from acquisition.
+
+| Reverse runner trial | Seq. | Baseline / candidate completion (ms) | Baseline / candidate future return (ms) | Selection (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Width 6, attempt 3 | 51 | 146.088 / 146.116 | 159.777 / 159.784 | 159.794 |
+| Width 12, attempt 8 | 27 | 138.563 / 138.588 | 165.173 / 165.177 | 165.266 |
+
+The prototype passed local focused `staging`, `process-integration`,
+`output-delivery`, and `deployment-hook` with Debug ASan/UBSan. Across
+the hosted focused `staging`, `process-integration`, and `output-delivery`
+checks, the base passed 5/6 and the direct arm passed 3/6. Both arms timed
+out once in `staging` on the reverse-order runner. On the base-first runner
+the direct arm also timed out in `staging` and stopped at 124.322 ms against
+a 75 ms decision budget in the `nan` process-integration case. That case
+did not record worker phase marks. The timing test independently
+confirmed direct marks for the one-worker path and asynchronous marks
+for the two-worker path in the local run.
+
+A separate full local macOS Debug ASan/UBSan run passed 27/28 suites,
+including `deployment-hook`. The `field-comparison` relocated-reference
+case failed with exit 5 and `application_input_stale expected_sequence=16`.
+That check runs at input admission before worker exchange for the sample.
+The local run does not attribute why the input exceeded its age budget.
+
+The trial demonstrates fewer generation-2 hook failures with direct
+exchange under the tested load. The later output stops after successful
+commits, the generation-3 results, and the hosted integration failures
+do not establish a safe overall improvement. The prototype stays out of
+the production branch.
