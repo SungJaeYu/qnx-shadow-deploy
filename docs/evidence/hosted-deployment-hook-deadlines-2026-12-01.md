@@ -129,6 +129,32 @@ interval that overlaps the terminal sample on that runner. Peer IDs are
 local to the revision and case at width twelve. One peer is counted once
 regardless of how many of its sample intervals overlap.
 
+## State at the failing sample
+
+All eleven exact hook failures name the generation of the final broker
+sample. Reconstructing the state on entry from the preceding sample and
+intervening deployment events gives seven warming, two shadowing, one
+probation and one rejected. All six matches on `ebbc86e` had only the
+baseline worker in the live decision path.
+
+In the generation-3 retry on `ebbc86e`, trial 5, preparation had already
+failed replay before acquisition of sample 28. The live baseline then
+completed successfully at +25.372 ms. The broker observed the result at
++178.999 ms against a 150 ms decision budget. The hook reported the
+subsequent output stop. The earlier replay rejection does not explain the
+late observation of the live baseline.
+
+Across the eleven matches, the time from the last observed worker future
+return to output selection was 0.018–0.345 ms. Seven samples crossed their
+decision deadline inside worker IPC. The nine affected worker exchanges
+ended 43.572–82.027 ms after their IPC cutoff. Rounding a pipe polling
+timeout up to the next millisecond cannot by itself account for that delay.
+The other four samples crossed the decision deadline between baseline
+completion and the broker observing the future. The captures lack the time
+at which that future became ready. In four of the six `ebbc86e` cases, no
+valid worker result was available. A bounded wait alone would not have
+provided an output for those four samples.
+
 ## Reproduction
 
 Use the workflow sources and uploaded artifacts linked above. For the
