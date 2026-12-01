@@ -1,5 +1,6 @@
 """Verify local hook results against a running broker with stdin disconnected."""
 import json
+import math
 import os
 from pathlib import Path
 import socket
@@ -13,8 +14,10 @@ import unittest
 
 BUILD = Path(sys.argv.pop(1)).resolve()
 DEFAULT_HOOK_TIMEOUT_MS = 4000
+DEFAULT_DEADLINE_MS = 40
 LIFECYCLE_TIMING = {"period_ms": 200, "deadline_ms": 150}
 LIFECYCLE_HOOK_TIMEOUT_MS = 8000
+POST_COMMIT_SAMPLES = 10
 
 
 class DeploymentHook(unittest.TestCase):
@@ -36,7 +39,7 @@ class DeploymentHook(unittest.TestCase):
         path.write_text("".join(f"{key}={value}\n" for key, value in fields.items()))
         return path
 
-    def broker(self, stdout=None, control_stdin=False, *, period_ms=50, deadline_ms=40,
+    def broker(self, stdout=None, control_stdin=False, *, period_ms=50, deadline_ms=DEFAULT_DEADLINE_MS,
                authority_fd=None, wait_for_ready=True, worker=BUILD / "shadow-worker", phase_log=None):
         command = [str(BUILD / "shadow-demo"), "--worker", str(worker),
                    "--control-socket", str(self.endpoint), "--samples", "240", "--period-ms", str(period_ms),
@@ -172,10 +175,58 @@ class DeploymentHook(unittest.TestCase):
                 print(f"Could not collect broker diagnostics: {error}", file=sys.stderr)
             raise
 
+    def wait_for_commit_continuity(self, broker, generation, deadline_ms):
+        commit_sequence = None
+        expected_sequence = None
+        deadline_ns = deadline_ms * 1_000_000
+
+        def committed_window(row):
+            nonlocal commit_sequence, expected_sequence
+            if row["type"] == "summary":
+                self.fail(f"broker stopped before generation {generation} continuity completed: "
+                          f"phase={row.get('phase')}, input_error={row.get('input_error')}, "
+                          f"output_error={row.get('output_delivery_error')}, next sequence={expected_sequence}")
+            if row["type"] != "sample":
+                return False
+            if commit_sequence is None:
+                if row["generation"] != generation or row["event"] != "candidate_committed":
+                    return False
+                commit_sequence = expected_sequence = row["sequence"]
+
+            latency_ns = row["decision_offset_ns"] - row["acquired_offset_ns"]
+            detail = (f"generation {generation}, expected sequence {expected_sequence}, "
+                      f"observed {row['sequence']}, phase={row['phase']}, source={row['source']}, "
+                      f"candidate_check={row['candidate_check']}, event={row['event']}, "
+                      f"reason={row['reason']}, decision={latency_ns} ns, "
+                      f"deadline={deadline_ns} ns, skipped={row['skipped_nominal_slots']}")
+            self.assertEqual(row["sequence"], expected_sequence, detail)
+            self.assertEqual(row["generation"], generation, detail)
+            self.assertEqual(row["phase"], "committed", detail)
+            self.assertEqual(row["source"], "candidate", detail)
+            self.assertNotEqual(row["event"], "output_stopped", detail)
+            self.assertEqual(row["candidate_check"], "ok", detail)
+            self.assertIn(type(row["output"]), (int, float), detail)
+            self.assertTrue(math.isfinite(row["output"]), detail)
+            self.assertEqual(row["output"], (row["candidate"] or {}).get("position"), detail)
+            self.assertFalse(row["publication_miss"], detail)
+            self.assertGreaterEqual(latency_ns, 0, detail)
+            self.assertLessEqual(latency_ns, deadline_ns, detail)
+            expected_sequence += 1
+            return row["sequence"] == commit_sequence + POST_COMMIT_SAMPLES
+
+        try:
+            self.wait_for(committed_window, broker=broker)
+        except AssertionError:
+            try:
+                self.append_commit_diagnostics(broker)
+            except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+                print(f"Could not collect continuity diagnostics: {error}", file=sys.stderr)
+            raise
+
     def test_reject_rollback_retry_commit_and_refusal(self):
         # Give sanitized workers headroom on shared CI hosts so this tests
         # crash rollback without a competing IPC timeout.
-        broker = self.timed_broker(period_ms=200, deadline_ms=150)
+        broker = self.timed_broker(**LIFECYCLE_TIMING)
         lifecycle_timeout_ms = 8000
         bad = self.manifest("bad protocol.manifest", protocol=1)
         crash = self.manifest("crash.manifest", mode="crash", fault_after=25)
@@ -189,6 +240,7 @@ class DeploymentHook(unittest.TestCase):
         self.outcome(self.hook(bad), 4, "refused", None, "deployment_already_committed", "candidate")
         self.assertFalse(any(json.loads(line).get("generation") == 4
                              for line in self.log.read_text().splitlines() if line.endswith("}")))
+        self.wait_for_commit_continuity(broker, 3, deadline_ms=LIFECYCLE_TIMING["deadline_ms"])
 
     def test_wait_deadline_keeps_acknowledged_generation_and_does_not_cancel(self):
         broker = self.broker()
@@ -287,6 +339,7 @@ class DeploymentHook(unittest.TestCase):
                                                           reason="manifest_protocol_mismatch", active_owner="baseline"))
         self.wait_for(lambda r: r.get("event") == "command_rejected" and r.get("generation") == 1)
         self.expect_commit(broker, good, 2)
+        self.wait_for_commit_continuity(broker, 2, deadline_ms=DEFAULT_DEADLINE_MS)
 
     def test_fragmented_request_isolated_from_next_client(self):
         broker = self.broker(wait_for_ready=False, **LIFECYCLE_TIMING)
