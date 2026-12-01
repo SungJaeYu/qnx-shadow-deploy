@@ -271,6 +271,7 @@ void milliseconds(std::ostream& out, std::optional<std::uint64_t> ns) {
 constexpr unsigned phase_timing_capacity = 4096;
 struct WorkerPhaseTiming {
     shadow::WorkerExchangeTiming exchange;
+    shadow::WorkerPromiseTiming promise;
     std::uint64_t future_wait_ns = 0;
     std::uint64_t future_return_ns = 0;
     std::uint64_t retirement_start_ns = 0;
@@ -328,6 +329,8 @@ void worker_phase_timing(const WorkerPhaseTiming& timing) {
     timestamp("ipc_end_ns", exchange.ipc_end_ns);
     timestamp("pre_expiry_ns", exchange.pre_expiry_ns);
     timestamp("completed_ns", exchange.completed_ns);
+    timestamp("promise_publish_start_ns", timing.promise.publish_start_ns);
+    timestamp("promise_publish_end_ns", timing.promise.publish_end_ns.load(std::memory_order_relaxed));
     timestamp("future_wait_ns", timing.future_wait_ns);
     timestamp("future_return_ns", timing.future_return_ns);
     timestamp("retirement_start_ns", timing.retirement_start_ns);
@@ -1183,10 +1186,12 @@ int main(int argc, char** argv) {
             } else
 #endif
             {
-                if (baseline) bf = baseline->submit(sample, ipc_deadline,
-                                                    baseline_timing ? &baseline_timing->exchange : nullptr);
-                if (candidate) cf = candidate->submit(sample, ipc_deadline,
-                                                      candidate_timing ? &candidate_timing->exchange : nullptr);
+                if (baseline) bf = baseline->submit_with_promise_timing(
+                    sample, ipc_deadline, baseline_timing ? &baseline_timing->exchange : nullptr,
+                    baseline_timing ? &baseline_timing->promise : nullptr);
+                if (candidate) cf = candidate->submit_with_promise_timing(
+                    sample, ipc_deadline, candidate_timing ? &candidate_timing->exchange : nullptr,
+                    candidate_timing ? &candidate_timing->promise : nullptr);
             }
             if (bf.valid()) b = collect(bf, baseline_timing);
             const bool candidate_pending = split_output && supervisor.phase() == Phase::shadowing && cf.valid()

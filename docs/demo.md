@@ -83,9 +83,15 @@ worker collection rules.
 Each participating worker has timestamps for IPC, receipt completion and
 retirement if it occurs within that sample. A dispatched exchange records
 submission, dispatch and the beginning and return of the broker's future get.
+`promise_publish_start_ns` and `promise_publish_end_ns` bracket the dispatcher's
+`set_value` call. The result can become ready anywhere within that interval,
+and the broker can return from `get` before the dispatcher records the end.
+The end is null if the trace emitter does not observe the recorded mark.
+Either mark can be null if its clock read fails.
+The marks alone cannot identify the broker's wakeup or runnable interval.
 For a QNX sample with a single participating worker, the broker calls the same
 native exchange on its own thread and records `direct_start_ns`. Submission,
-dispatch and future timestamps are null for this path. An absent worker is
+dispatch, promise and future timestamps are null for this path. An absent worker is
 represented by null. A pre-expiry timestamp identifies a deadline already
 reached at the check before entering transport.
 

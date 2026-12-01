@@ -109,7 +109,16 @@ TransportStatus status(IoResult r) {
     return r == IoResult::timeout ? TransportStatus::timeout : TransportStatus::disconnected;
 }
 #endif
+
+std::uint64_t promise_timestamp() noexcept {
+    try {
+        return monotonic_ns();
+    } catch (...) {
+        return 0;
+    }
+}
 } // namespace
+
 struct WorkerProcess::Impl {
     pid_t child = -1;
     ApplicationPeer peer;
@@ -122,6 +131,7 @@ struct WorkerProcess::Impl {
         std::uint64_t deadline;
         std::promise<Observation> promise;
         WorkerExchangeTiming* timing;
+        WorkerPromiseTiming* promise_timing;
     };
     std::mutex mutex;
     std::condition_variable cv;
@@ -235,7 +245,11 @@ struct WorkerProcess::Impl {
                 const auto result = exchange(current->sample, current->deadline, timing);
                 if (timing) timing->completed_ns = result.completed_ns;
                 { std::lock_guard<std::mutex> lock(mutex); busy = false; }
+                auto* const promise_timing = current->promise_timing;
+                if (promise_timing) promise_timing->publish_start_ns = promise_timestamp();
                 current->promise.set_value(result);
+                if (promise_timing)
+                    promise_timing->publish_end_ns.store(promise_timestamp(), std::memory_order_relaxed);
             } catch (...) {
                 { std::lock_guard<std::mutex> lock(mutex); busy = false; }
                 current->promise.set_exception(std::current_exception());
@@ -353,10 +367,15 @@ WorkerProcess::WorkerProcess(const std::string& executable, const std::string& m
 WorkerProcess::~WorkerProcess() = default;
 std::future<Observation> WorkerProcess::submit(ServiceSample sample, std::uint64_t deadline,
                                                WorkerExchangeTiming* timing) {
+    return submit_with_promise_timing(sample, deadline, timing, nullptr);
+}
+
+std::future<Observation> WorkerProcess::submit_with_promise_timing(
+    ServiceSample sample, std::uint64_t deadline, WorkerExchangeTiming* timing, WorkerPromiseTiming* promise_timing) {
     if (timing) timing->submit_ns = monotonic_ns();
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->require_idle();
-    Impl::Task task{sample, deadline, {}, timing};
+    Impl::Task task{sample, deadline, {}, timing, promise_timing};
     auto future = task.promise.get_future();
     impl_->busy = true; impl_->task = std::move(task); impl_->cv.notify_one();
     return future;

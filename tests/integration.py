@@ -97,12 +97,16 @@ class ProcessIntegration(unittest.TestCase):
                 if direct:
                     exchange_starts = [worker["direct_start_ns"]]
                     collection = []
-                    for key in ("submit_ns", "dispatch_ns", "future_wait_ns", "future_return_ns"):
+                    for key in ("submit_ns", "dispatch_ns", "future_wait_ns", "future_return_ns",
+                                "promise_publish_start_ns", "promise_publish_end_ns"):
                         self.assertIsNone(worker[key])
                 else:
                     self.assertIsNone(worker["direct_start_ns"])
                     exchange_starts = [worker["submit_ns"], worker["dispatch_ns"]]
-                    collection = [worker["future_return_ns"]]
+                    collection = [worker["promise_publish_start_ns"], worker["future_return_ns"]]
+                    publish_end = worker["promise_publish_end_ns"]
+                    if publish_end is not None:
+                        self.assertLessEqual(worker["promise_publish_start_ns"], publish_end)
                     self.assertLessEqual(worker["submit_ns"], worker["future_wait_ns"])
                     self.assertLessEqual(worker["future_wait_ns"], worker["future_return_ns"])
                 sequence = [record["acquired_ns"], *exchange_starts, worker["ipc_start_ns"],
@@ -110,6 +114,8 @@ class ProcessIntegration(unittest.TestCase):
                 self.assertEqual(sequence, sorted(sequence))
                 self.assertIsNone(worker["pre_expiry_ns"])
             self.assertIsNone(record["baseline"]["retirement_start_ns"])
+        # The same dispatcher handled the next sample, so its first end mark is already published.
+        self.assertIsNotNone(phases[0]["baseline"]["promise_publish_end_ns"])
         for record in phases:
             candidate = record["candidate"]
             if record["sequence"] < rejection_sequence:

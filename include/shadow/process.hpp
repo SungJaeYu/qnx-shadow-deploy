@@ -1,6 +1,7 @@
 #pragma once
 #include "shadow/protocol.hpp"
 #include "shadow/worker_arguments.hpp"
+#include <atomic>
 #include <future>
 #include <memory>
 #include <string>
@@ -16,6 +17,11 @@ struct WorkerExchangeTiming {
     std::uint64_t ipc_end_ns = 0;
     std::uint64_t pre_expiry_ns = 0;
     std::uint64_t completed_ns = 0;
+};
+// One record per dispatched sample. Keep it alive until the dispatch thread joins.
+struct WorkerPromiseTiming {
+    std::uint64_t publish_start_ns = 0; // Read only after the future is ready.
+    std::atomic<std::uint64_t> publish_end_ns{0}; // May still be zero when read.
 };
 // Opt-in policy for candidate processes on the measured x86-64 guest.
 enum class WorkerLaunch { standard, qnx_guest_candidate };
@@ -37,6 +43,9 @@ public:
     WorkerProcess& operator=(const WorkerProcess&) = delete;
     std::future<Observation> submit(ServiceSample sample, std::uint64_t absolute_deadline_ns,
                                     WorkerExchangeTiming* timing = nullptr);
+    std::future<Observation> submit_with_promise_timing(ServiceSample sample, std::uint64_t absolute_deadline_ns,
+                                                        WorkerExchangeTiming* timing,
+                                                        WorkerPromiseTiming* promise_timing);
 #ifdef __QNXNTO__
     // A side-channel connection belongs to the process and can be used by the broker thread.
     Observation exchange_direct(const ServiceSample& sample, std::uint64_t absolute_deadline_ns,

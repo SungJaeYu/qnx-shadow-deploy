@@ -139,8 +139,9 @@ class DeploymentHook(unittest.TestCase):
         def offsets(record, origin):
             if record is None:
                 return None
-            return {key: value - origin for key, value in record.items()
-                    if key.endswith("_ns") and value is not None}
+            return {key: None if value is None else value - origin
+                    for key, value in record.items()
+                    if key.endswith("_ns") and (value is not None or key.startswith("promise_publish_"))}
 
         for sample in samples:
             phase = phase_rows.get(sample["sequence"])
