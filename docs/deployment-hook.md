@@ -88,6 +88,25 @@ With the default `deployment=single`, the broker refuses a further stage request
 {"outcome":"refused","generation":null,"reason":"deployment_already_committed","active_owner":"candidate"}
 ```
 
+## Timing on a shared macOS host
+
+Twelve simultaneous deployments on a three-CPU hosted macOS 15 sanitizer
+runner reproduced missed decisions at both 50/40 ms and 200/150 ms
+(period/decision budget). Even a valid worker reply can arrive at the broker
+too late for selection. If a pending hook reports exit 6,
+`decision_deadline_exceeded`, and `active_owner: null`, the broker has
+stopped output. Increasing the client's `--timeout-ms` only extends the
+wait for the hook result.
+
+A successful hook reports ownership at commit. Monitor subsequent samples
+for the candidate generation, output owner, and publication misses. For a
+split output, also check the independent receiver's sequence and receipt
+time against the advertised deadline. If a shared-host run misses its
+budget, preserve the failure and compare it with an isolated run at the
+same period and deadline. Qualify the actual target under its expected
+deployment load before using these timings as an operating limit.
+[Measured failures and worker phases](evidence/hosted-deployment-hook-deadlines-2026-12-01.md).
+
 ## Choose the service lifecycle
 
 | `deployment` in `--config` | After commit | After broker restart |
