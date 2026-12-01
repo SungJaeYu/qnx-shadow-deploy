@@ -235,3 +235,71 @@ exchange under the tested load. The later output stops after successful
 commits, the generation-3 results, and the hosted integration failures
 do not establish a safe overall improvement. The prototype stays out of
 the production branch.
+
+## Post-commit observation and further hosted controls
+
+The two positive generation fixtures exercise unsplit broker output. Two
+generation-2 runs of the direct-worker prototype returned a successful hook
+result and then stopped at the next sample. A generation-3 hook can also
+commit before a later stop. The strict hook outcome, selected outputs after
+commit, nominal slots, and physical delivery describe different events.
+
+[PR #88](https://github.com/SungJaeYu/qnx-shadow-deploy/pull/88) checks the
+commit sample and the next ten acquired samples. Each must have the expected
+sequence, generation and candidate ownership, a selected value equal to the
+candidate result, and a decision within the original budget. The original
+refusal, rejection and rollback checks still run. The same oracle rejected
+four archived post-commit stops, including the two generation-2 fixtures
+previously counted as successful. Selected outputs in these fixtures have
+no independent external receiver.
+
+On the current source in the original twelve-way reproduction, all recorded
+phase marks across four simultaneous outstanding broker decisions contain a
+153.38 ms interval without a timestamp. That interval spans more than the
+150 ms retry decision budget. These sparse broker and worker records alone
+cannot establish what the OS ran in that interval.
+
+The [Darwin thread QoS crossover](https://github.com/SungJaeYu/qnx-shadow-deploy/actions/runs/46559234950)
+compared baseline and `71cdda6` on two runners in opposite orders. Applying
+user-initiated QoS to the broker, worker and dispatch threads changed strict
+hook success at width twelve from 6/24 to 7/24 for generation 2 and from
+1/24 to 23/24 for generation 3. At width six, generation 2 fell from 12/12
+to 7/12 and generation 3 from 12/12 to 11/12. Two generation-2 candidate
+runs stopped on a missed deadline after commit. Both arms passed all six
+focused staging, process and output-delivery checks each. The per-generation
+results do not support enabling this policy as a general remedy.
+
+The [nonblocking pipe comparison](https://github.com/SungJaeYu/qnx-shadow-deploy/actions/runs/46559479783)
+measured baseline `cfc6140` and `b28a723` at widths 1, 6 and 12, with
+and without phase tracing on two hosted runners. The prototype attempted
+worker I/O before polling. At width twelve the generation-2 hook succeeded
+in 30/48 baseline and 18/48 prototype trials. Only 11/48 prototype trials,
+versus 30/48 baseline, also recorded a candidate output on time throughout
+the ten-sample follow-up. For generation 3 the hook counts were 36/48 and
+35/48, and the follow-up counts were 36/48 and 32/48, respectively.
+These follow-up counts use recorded sequence, source, generation, phase,
+output presence and decision latency. The experimental summaries did not
+retain the candidate value for comparison with the selected value.
+Nominal-grid gaps were counted separately. Even at width one, every observed
+generation-2 follow-up window had a grid gap.
+
+An independent process on the same runner requested 10 ms sleeps and
+timestamped each wake using the runner's monotonic clock. During one
+untraced baseline generation-3 cohort at width twelve it woke after
+279.44 ms. In traced cohorts, witness delays exceeding 40 ms overlapped
+acquisition-to-selection windows in up to nine broker processes. This is
+evidence of timing variability outside the broker as well as within it.
+The witness samples its own execution and cannot identify which thread the
+kernel scheduled during a particular broker's delay.
+
+The [cooperative pipe experiment](https://github.com/SungJaeYu/qnx-shadow-deploy/actions/runs/46559605684)
+tested `cd63cb6` on the same two strict fixture types. The Darwin broker
+submitted both worker requests and polled their nonblocking pipes on the
+broker thread in the unsplit path. On two runners in reverse arm order,
+generation-2 hook successes at widths 1, 6 and 12 changed from 2/2, 12/12
+and 17/24 to 1/2, 6/12 and 5/24. Generation-3 successes changed from 2/2,
+10/12 and 8/24 to 2/2, 11/12 and 7/24. Fourteen exact generation-2
+decision failures occurred on the prototype, including one at width one.
+It passed all six focused checks, but did not improve the two deployment
+cases together. Neither this design nor the nonblocking pipe and QoS
+prototypes was adopted.
