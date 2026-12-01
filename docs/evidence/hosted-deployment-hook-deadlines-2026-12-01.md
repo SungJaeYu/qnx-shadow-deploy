@@ -303,3 +303,26 @@ decision failures occurred on the prototype, including one at width one.
 It passed all six focused checks, but did not improve the two deployment
 cases together. Neither this design nor the nonblocking pipe and QoS
 prototypes was adopted.
+
+## Locating the deadline crossing
+
+A [wall and thread CPU time capture](https://github.com/SungJaeYu/qnx-shadow-deploy/actions/runs/46561599588)
+measured 842 policy steps, 828 baseline reply decodes, and 517 candidate
+reply decodes. None of these measured intervals spanned a decision deadline.
+In one stopped sample the policy step took 10.522 ms of wall time and
+0.274 ms of thread CPU time. That step began after the 40 ms deadline had
+already passed and therefore cannot explain the crossing. These measurements
+leave time spent waiting for a worker reply or for CPU dispatch unresolved.
+
+A [Darwin scheduler trace](https://github.com/SungJaeYu/qnx-shadow-deploy/actions/runs/46562316599)
+recorded the broker and its workers at width twelve. Ten brokers in the
+generation-2 fixture missed a decision before reaching generation 2. In
+eight of those ten, a relevant runnable thread waited for CPU across the
+decision deadline for every clock offset observed during calibration. In
+one generation-1 sample (trial 1, sequence 9), the baseline dispatcher
+waited 59.241 ms from wakeup to running. The broker selected at 107.069 ms
+after acquisition against its 40 ms budget. These are pre-target failures.
+Neither cohort produced the exact target-generation hook failure in this
+capture. Both cohorts finished before the trace shutdown was canceled.
+The artifact retained matched scheduler events and both clock calibrations,
+but no normal tracer exit or final event-loss accounting.
