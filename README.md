@@ -2,6 +2,8 @@
 
 An estimator can pass simulation and still misread a vehicle's motion in the field. ShadowDeploy lets you try a new estimator on the QNX target while the existing estimator continues to supply the output. Both receive the same input, so you can check what the new version reports and whether it responds in time.
 
+**[Watch the QNX Global Hackathon demo on YouTube](https://youtu.be/FLvYFK48N_U)**
+
 On QNX 8, the broker sends each sample to both worker processes with `MsgSend()`. Each worker receives it with `MsgReceive()` and returns its estimate with `MsgReply()`. Before sending, the broker sets a kernel timeout with `TimerTimeout()` to bound the wait for each exchange. In observation mode the existing estimator keeps supplying the output. In deployment mode the broker can switch to a qualified candidate at a sample boundary. [Broker implementation](src/process.cpp#L169-L172) · [Worker implementation](src/application_worker.cpp#L65-L91)
 
 On a physical Raspberry Pi 4B, the candidate took over at sample 21 and disconnected at sample 41 during its trial period. The original estimator had already processed sample 41, so the broker could select its result in the same cycle. An independent receiver on the Pi verified **100/100 on-time outputs** with synthetic input, a 200 ms sample period and a 10 ms decision deadline. [Watch the rollback](docs/pi4-rollback-demo.mp4) · [Replay and verify the recording](docs/evidence/pi4-rollback-demo/README.md)
