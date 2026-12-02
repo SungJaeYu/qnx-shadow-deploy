@@ -1,8 +1,10 @@
 # QNX ShadowDeploy
 
-On a physical Raspberry Pi 4B, the candidate took output authority at sample 21 and disconnected during probation at sample 41. The standby worker supplied the output for that same sample. An independent receiver on the Pi verified 100/100 on-time outputs. This run used synthetic inputs at a 200 ms period and 10 ms decision deadline. [Watch the rollback](docs/pi4-rollback-demo.mp4) · [Replay and verify the recording](docs/evidence/pi4-rollback-demo/README.md)
+An estimator can pass simulation and still misread a vehicle's motion in the field. ShadowDeploy lets you try a new estimator on the QNX target while the existing estimator continues to supply the output. Both receive the same input, so you can check what the new version reports and whether it responds in time.
 
-ShadowDeploy gives two workers the same sensor inputs and checks their estimates and response times. Use observation mode to qualify a change with the incumbent publishing throughout. In a deployment, the broker can switch output authority at a sample boundary and fall back during probation.
+On QNX 8, the broker sends each sample to both worker processes with `MsgSend()`. Each worker receives it with `MsgReceive()` and returns its estimate with `MsgReply()`. Before sending, the broker sets a kernel timeout with `TimerTimeout()` to bound the wait for each exchange. In observation mode the existing estimator keeps supplying the output. In deployment mode the broker can switch to a qualified candidate at a sample boundary. [Broker implementation](src/process.cpp#L169-L172) · [Worker implementation](src/application_worker.cpp#L65-L91)
+
+On a physical Raspberry Pi 4B, the candidate took over at sample 21 and disconnected at sample 41 during its trial period. The original estimator had already processed sample 41, so the broker could select its result in the same cycle. An independent receiver on the Pi verified **100/100 on-time outputs** with synthetic input, a 200 ms sample period and a 10 ms decision deadline. [Watch the rollback](docs/pi4-rollback-demo.mp4) · [Replay and verify the recording](docs/evidence/pi4-rollback-demo/README.md)
 
 - [Same-broker lifecycle · 40 seconds](docs/qnx-lifecycle-demo.mp4) follows replay and qualification through promotion, crash, rollback, retry, and commit in one recorded QNX guest run.
 - [Failure-first demo · 44 seconds](docs/native-qnx-demo.mp4) shows deadline failure and other decisions from separate archived QNX guest runs.
@@ -13,13 +15,17 @@ ShadowDeploy gives two workers the same sensor inputs and checks their estimates
 
 Build and install the [vehicle and mobile-robot trial kit](docs/field-comparison.md#run-on-the-host). Wrap your C or C++ estimator in the worker’s `update` callback and pass its source as `MOTION_CANDIDATE_SOURCE` to CMake. The starter maps timestamped forward speed and body yaw rate with units and validity bits. Set `deployment=observe` in the service profile. A separate receiver timestamps the incumbent’s output.
 
-On the host, run the installed example with a new capture directory:
+### Run the bundled reference example
+
+The kit includes 20 synthetic motion samples. On the host, run the installed example with a new capture directory.
 
 ```sh
 python3 motion-kit/host/compare.py motion-kit/share/shadowdeploy/ego_motion/reference.csv host-capture
 ```
 
-On QNX, unpack the matching [target kit](docs/field-comparison.md) and run from its top-level directory. Use a writable filesystem that supports FIFOs:
+In the [Workbench](#run-the-host-demo), choose **Run evidence → Open recording or report** and select `host-capture/comparison.json`.
+
+To run the same input on QNX, unpack the matching [target kit](docs/field-comparison.md#build-a-target-kit) and run from its top-level directory. Use a writable filesystem that supports FIFOs.
 
 ```sh
 sh bin/compare.sh /data/reference-capture
@@ -31,7 +37,15 @@ Copy the capture to the analysis host and create the Workbench report.
 python3 motion-kit/host/comparison_report.py reference-capture --json > reference-comparison.json
 ```
 
-Open `reference-comparison.json` in the Workbench to inspect the verdict. The QNX guest reference run qualified with 20/20 incumbent receipts. On the recorded car input, the reversed-axis candidate failed at sample 20 with a 0.680804 rad/s residual against a 0.35 rad/s limit. The incumbent kept authority, with 60/60 independent receipts. Edit the yaw-rate limit in `motion-fields.json` and rebuild to try a different rule. [Recorded field comparisons](docs/evidence/field-comparison.md)
+Open `reference-comparison.json` in the Workbench. In the recorded QNX guest run the candidate became eligible at sample 12, and all 20 incumbent outputs reached the independent receiver on time. [Reference run evidence](docs/evidence/relocatable-motion-kit.md)
+
+### Reproduce the wrong-turn rejection
+
+Follow the [KITTI-360 replay steps](docs/evidence/field-comparison.md#reproduce-the-rejection) to build the deliberately reversed-axis candidate and replay 60 samples from a recorded drive on the host. Open `axis-capture/comparison.json` in the Workbench. The command returns exit code 1 when the comparison verifies a rejection.
+
+On the physical Pi replay, sample 20 had a measured yaw rate of +0.340402 rad/s. The candidate returned −0.340402 rad/s. The difference of 0.680804 rad/s exceeded the configured 0.35 rad/s limit, so the broker rejected the candidate. The independent receiver recorded all 60 outputs from the incumbent on time. To try another limit, edit `motion-fields.json` and rebuild the kit. [Physical Pi results](docs/evidence/field-comparison.md#physical-qnx-raspberry-pi-4b)
+
+### Adapt the comparison to your inputs
 
 For a single measured quantity, start with the [copyable scalar replay project](docs/application-contracts.md#compare-a-recording-with-two-application-builds). The [independent developer trial](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/49) has a 30-minute target after SDK and QEMU setup. Measured onboarding time is pending.
 
