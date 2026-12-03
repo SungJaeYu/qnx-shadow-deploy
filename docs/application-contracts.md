@@ -155,6 +155,15 @@ python3 tools/comparison_report.py pressure-capture
 
 In the verified Linux run, the rule `validation.pressure_tracking` fired on sample 7, the third live observation over the 0.5 kPa limit. The independent receiver recorded all 12 incumbent outputs on time. The report returns **1** for a verified rejection, **0** for an eligible candidate with verified delivery, and **2** for incomplete evidence. Change the trigger in the YAML, compile it again, and choose a fresh capture directory to compare policies.
 
+### Pressure replay on a physical Raspberry Pi 4B
+
+At commit `d49aec9`, the Mac cross-built `pressure-comparison` with QNX SDP 8.0.6 and `cmake/qnx8-aarch64.cmake`. The broker, both pressure workers and the independent receiver ran on the Pi in observation mode. Both trials used a 500 ms period and a 475 ms deadline.
+
+| Profile and input | Candidate events on the Pi | On-time incumbent receipts |
+| --- | --- | --- |
+| Original `validation.yaml` and `recording.csv` | As on Linux, `validation.pressure_tracking` rejected the candidate at sample 7 on the third violation in its 10-sample window. | 12/12 |
+| Only the original `version_disagreement` hold rule, with the original timestamps and a step from 210 to 212 kPa at sample 9 | Eligible at 8. The absolute difference between worker estimates exceeded 0.25 kPa at 9 and 10, then fell to 0.21875 kPa at 11. The broker recorded `candidate_eligible` again at 11. | 12/12 |
+
 ### Connect your own fields
 
 The scalar profile's `quantity` supplies the field name and its `unit` supplies the unit. The pressure example uses `candidate.coolant_pressure` and `input.coolant_pressure`. For a native contract, declare the wire layout once in the YAML. The producer and workers must already exchange those values in the specified layout. For example, an application may accept a measured shaft speed and return a filtered speed under a different field name.
@@ -179,4 +188,4 @@ validation:
 
 Supported triggers are `{mode: immediate}`, `{mode: consecutive, count: 3}` and the rolling window above. A window can fire as soon as it contains the requested number of violations, including before it fills. The upper bound is 64 observations per rule and 16 rules per profile. A non-finite field value counts as a violation. A value on the threshold passes.
 
-Rules evaluate fresh pairs during live shadow qualification. A rejection ends the trial. A hold keeps the incumbent publishing and prevents eligibility or promotion until the trigger clears. Rejection takes precedence over a simultaneous hold. History starts fresh for each candidate. Existing transport, adapter, replay, handoff and probation checks still apply. A rule name, compared values, threshold and window count are recorded when it fires. Deploy the compiled profile to the target alongside the usual binaries. The target needs no YAML library.
+Rules evaluate fresh pairs during live shadow qualification. A rejection ends qualification for that candidate. In observation mode, the broker continues the replay and the incumbent supplies the remaining outputs. A hold keeps the incumbent publishing and prevents eligibility or promotion until the trigger clears. Rejection takes precedence over a simultaneous hold. History starts fresh for each candidate. Existing transport, adapter, replay, handoff and probation checks still apply. A rule name, compared values, threshold and window count are recorded when it fires. Deploy the compiled profile to the target alongside the usual binaries. The target needs no YAML library.
