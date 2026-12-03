@@ -157,21 +157,27 @@ In the verified Linux run, the rule `validation.pressure_tracking` fired on samp
 
 ### Pressure replay on a physical Raspberry Pi 4B
 
-At commit `d49aec9`, the Mac cross-built `pressure-comparison` with QNX SDP 8.0.6 and `cmake/qnx8-aarch64.cmake`. The broker, both pressure workers and the independent receiver ran on the Pi in observation mode. Both trials used a 500 ms period and a 475 ms deadline.
+At commit `d49aec9`, the Mac cross-built `pressure-comparison` with QNX SDP 8.0.6 and `cmake/qnx8-aarch64.cmake`. The broker, both pressure workers and the independent receiver ran on the Pi in observation mode. The original and hold-release trials used a 500 ms period and a 475 ms deadline. The record-only trial below ran from commit `e521191` with the same period and deadline.
 
 | Profile and input | Candidate events on the Pi | On-time incumbent receipts | Original capture |
 | --- | --- | --- | --- |
 | Original `validation.yaml` and `recording.csv` | As on Linux, `validation.pressure_tracking` rejected the candidate at sample 7 on the third violation in its 10-sample window. | 12/12 | [Telemetry](evidence/pi4-pressure-2026-12-03/stock/telemetry.jsonl) · [Receiver receipts](evidence/pi4-pressure-2026-12-03/stock/authority.receipts) |
 | Only the original `version_disagreement` hold rule, with the original timestamps and a step from 210 to 212 kPa at sample 9 | Eligible at 8. The absolute difference between worker estimates exceeded 0.25 kPa at 9 and 10, then fell to 0.21875 kPa at 11. The broker recorded `candidate_eligible` again at 11. | 12/12 | [Telemetry](evidence/pi4-pressure-2026-12-03/hold-release/telemetry.jsonl) · [Receiver receipts](evidence/pi4-pressure-2026-12-03/hold-release/authority.receipts) |
+| QNX `qnx-native-ipc`; original `validation.yaml` and `recording.csv`, unchanged; both `version_disagreement` and `pressure_tracking` actions set to `record_only` (run commit `e521191`) | Candidate eligible at sample 8. `version_disagreement` was first recorded at sample 5 and active on 8 samples; `pressure_tracking` was first recorded at sample 7 and active on 6 samples. | 12/12 baseline receipts; 0 late, 0 missing, 0 skipped nominal slots | [Telemetry](evidence/pi4-pressure-2026-12-04/record-only/telemetry.jsonl) · [Receiver receipts](evidence/pi4-pressure-2026-12-04/record-only/authority.receipts) |
 
 To recount deliveries from the repository root, match each receiver record to its broker sample and check its timestamp against the deadline:
 
 ```sh
-for profile in stock hold-release; do
-    capture="docs/evidence/pi4-pressure-2026-12-03/$profile"
+for capture in \
+    docs/evidence/pi4-pressure-2026-12-03/stock \
+    docs/evidence/pi4-pressure-2026-12-03/hold-release \
+    docs/evidence/pi4-pressure-2026-12-04/record-only; do
     python3 tools/verify_output_receipts.py "$capture/telemetry.jsonl" "$capture/authority.receipts"
 done
+python3 tools/comparison_report.py docs/evidence/pi4-pressure-2026-12-04/record-only
 ```
+
+The receipt verifier checks each record against the broker sample, including the selected output artifact generation and its deadline.
 
 ### Connect your own fields
 
