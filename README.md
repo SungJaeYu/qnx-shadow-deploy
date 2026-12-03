@@ -1,8 +1,8 @@
 # QNX ShadowDeploy
 
-An estimator can pass simulation and still misread a vehicle's motion in the field. ShadowDeploy lets you try a new estimator on the QNX target while the existing estimator continues to supply the output. Both receive the same input, so you can check what the new version reports and whether it responds in time.
+QNX ShadowDeploy helps embedded teams evaluate a software update on a running device before the application depends on it. Both versions process the same inputs while the existing version supplies the output. Engineers can inspect where their results differ, check whether the candidate responds in time, and decide whether to give it control of the output.
 
-**[Watch the QNX Global Hackathon demo on YouTube](https://youtu.be/FLvYFK48N_U)**
+**[Watch the 2:33 QNX demo](https://youtu.be/FLvYFK48N_U)** · [Inspect a rejected update at 1:38](https://youtu.be/FLvYFK48N_U?t=98) · [See the standby deliver the same sample at 2:08](https://youtu.be/FLvYFK48N_U?t=128)
 
 On QNX 8, the broker sends each sample to both worker processes with `MsgSend()`. Each worker receives it with `MsgReceive()` and returns its estimate with `MsgReply()`. Before sending, the broker sets a kernel timeout with `TimerTimeout()` to bound the wait for each exchange. In observation mode the existing estimator keeps supplying the output. In deployment mode the broker can switch to a qualified candidate at a sample boundary. [Broker implementation](src/process.cpp#L169-L172) · [Worker implementation](src/application_worker.cpp#L65-L91)
 
@@ -10,9 +10,13 @@ On a physical Raspberry Pi 4B, the candidate took over at sample 21 and disconne
 
 [Verification records, reproduction, and release gates](docs/evaluator.md)
 
-[Configure release rules for your own numeric fields](docs/application-contracts.md#named-validation-rules) using YAML on the host.
-
 ## Integrate your application
+
+1. Connect your current and candidate workers to the same input stream. For one measurement and estimate, start with a scalar profile. For a structured message, connect a C or C++ adapter. [Application contracts](docs/application-contracts.md)
+2. Write rules against your own numeric fields. For example, reject the candidate when its pressure estimate differs from the measurement by more than 0.5 kPa on three of the last ten samples. A separate rule can hold promotion while the two versions disagree, then let qualification resume when the disagreement clears. [Runnable YAML example](docs/application-contracts.md#run-the-pressure-policy-on-a-host)
+3. Run in observation mode and inspect the report. It identifies the first rejection, the rule that fired, and whether the existing version's outputs reached the receiver on time. The motion replay below shows this workflow on QNX.
+
+### Try the motion example
 
 Build and install the [vehicle and mobile-robot trial kit](docs/field-comparison.md#run-on-the-host). Wrap your C or C++ estimator in the worker’s `update` callback and pass its source as `MOTION_CANDIDATE_SOURCE` to CMake. The starter maps timestamped forward speed and body yaw rate with units and validity bits. Set `deployment=observe` in the service profile. A separate receiver timestamps the incumbent’s output.
 

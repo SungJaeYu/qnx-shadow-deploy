@@ -5,7 +5,7 @@ ShadowDeploy accepts a same-host stream of acquisitions and runs the current and
 - Use a **scalar profile** for one numeric measurement and one estimated value and rate per acquisition. Set the contract, unit, and tolerances in the profile. The supplied scalar workers can run any such profile without code changes.
 - Use a **native application adapter** for application-defined messages or acceptance rules. Link a small trusted C or C++ adapter into a broker target and use the public worker and producer helpers. The interlock example uses two independent contact bytes and returns an enumerated byte.
 
-Existing range configurations, commands, and protocol-2 workers continue to use the range demonstration.
+Both application types support [named validation rules](#named-validation-rules) during live shadow qualification. Existing range configurations, commands, and protocol-2 workers continue to use the range demonstration.
 
 ## Run the examples
 
@@ -138,6 +138,24 @@ Pass the resulting file wherever the trial kit or broker expects a profile, incl
 python3 -m pip install PyYAML
 python3 tools/compile_validation_profile.py examples/scalar_replay/validation.yaml /tmp/pressure.conf
 ```
+
+### Run the pressure policy on a host
+
+From the repository root, use the compiled profile from the previous step. The last argument to the runner must be a new capture directory.
+
+```sh
+cmake -S examples/scalar_replay -B build-pressure -DBUILD_TESTING=OFF
+cmake --build build-pressure --target pressure-comparison --parallel 2
+sh examples/run_comparison.sh build-pressure/shadowdeploy/shadow-demo \
+  build-pressure/shadowdeploy/shadow-receive-authority /tmp/pressure.conf \
+  build-pressure/pressure-incumbent build-pressure/pressure.manifest \
+  examples/scalar_replay/recording.csv pressure-capture
+python3 tools/comparison_report.py pressure-capture
+```
+
+In the verified Linux run, the rule `validation.pressure_tracking` fired on sample 7, the third live observation over the 0.5 kPa limit. The independent receiver recorded all 12 incumbent outputs on time. The report returns **1** for a verified rejection, **0** for an eligible candidate with verified delivery, and **2** for incomplete evidence. Change the trigger in the YAML, compile it again, and choose a fresh capture directory to compare policies.
+
+### Connect your own fields
 
 The scalar profile's `quantity` supplies the field name and its `unit` supplies the unit. The pressure example uses `candidate.coolant_pressure` and `input.coolant_pressure`. For a native contract, declare the wire layout once in the YAML. The producer and workers must already exchange those values in the specified layout. For example, an application may accept a measured shaft speed and return a filtered speed under a different field name.
 

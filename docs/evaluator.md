@@ -10,6 +10,10 @@ current valid baseline sample. After commit retires the baseline, loss of
 valid authority stops output. Delivery, supervision and output selection are
 complementary responsibilities. [QNX High Availability Framework](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.ham/topic/hamover.html)
 
+## Try a configurable release policy
+
+The public video shows the motion adapter rejecting a candidate during a recorded drive and a separate QNX run recovering from a worker disconnect. To evaluate a policy of your own, follow the [host pressure replay](application-contracts.md#run-the-pressure-policy-on-a-host). On Linux the named rule rejected the candidate at sample 7 after three violations in a ten-observation window. All 12 incumbent outputs reached the independent receiver on time. The physical QNX results below cover the workloads and revisions listed in each record.
+
 ## Physical QNX qualification example
 
 Use the result below as a reference when planning qualification of your own

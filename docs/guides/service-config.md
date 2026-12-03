@@ -6,7 +6,9 @@ are allowed. Blank lines and lines beginning with `#` are ignored. Keys and
 booleans are case-sensitive. Unknown or duplicate keys and invalid values
 stop startup with exit status 2.
 
-Omitted keys use the defaults below. The command-line flags in the table
+For application-defined numeric fields, choose an immediate, consecutive, or rolling-window trigger in YAML. Compile it on the host and pass the generated profile to the broker. The [pressure walkthrough](../application-contracts.md#run-the-pressure-policy-on-a-host) includes a complete run and the expected verdict.
+
+For the built-in range service, omitted keys use the defaults below. The command-line flags in the table
 override file values regardless of where `--config` appears. The effective
 deadline must be shorter than the effective period.
 
@@ -19,7 +21,7 @@ deadline must be shorter than the effective period.
 | `residual_allowance_m` | 1.0 | Finite number from 0 to 1000 metres | |
 | `residual_excess_samples` | 5 | Integer from 1 to 1000000 consecutive checked samples | |
 | `residual_demo_lag` | true | `true` or `false` | |
-| `deployment` | `single` | `single`, `continuous` or `durable` | Continuous and durable modes require `--control-socket`. |
+| `deployment` | `single` | `single`, `observe`, `continuous` or `durable` | Continuous and durable modes require `--control-socket`. |
 | `state_directory` | | Absolute directory path | Required for durable mode. See [durable setup](deployment-hook.md#launch-a-durable-service-with-separate-output-and-telemetry). |
 
 The range demo compares the absolute difference between each worker's
