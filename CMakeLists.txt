@@ -114,6 +114,9 @@ if(BUILD_TESTING)
   endif()
   if(NOT CMAKE_CROSSCOMPILING)
     find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME validation-profile COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/validation_profile.py)
+    set_tests_properties(validation-profile PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME process-integration COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration.py $<TARGET_FILE:shadow-demo>
       $<TARGET_FILE:shadow-worker>)

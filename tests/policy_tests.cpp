@@ -20,6 +20,48 @@ Contract quick() { Contract c; c.qualification_samples = 2; c.probation_samples 
 Decision tick(Supervisor& g, unsigned i) { auto s = sample(i); return g.step(s, ok(s), ok(s)); }
 int main() {
     const std::vector<std::pair<std::string, std::function<void()>>> tests{
+        {"release rules count a rolling window and can hold then resume eligibility", [] {
+            auto c = quick();
+            c.observe_only = true;
+            ReleaseRule rule;
+            rule.name = "pressure"; rule.unit = "kPa"; rule.hold = true;
+            rule.actual = {FieldType::u16, 3}; rule.reference = {FieldType::u16, 1};
+            rule.window = 3; rule.violations = 2;
+            c.release_rules.push_back(rule);
+            Supervisor g(c);
+            auto step = [&](unsigned seq, bool excess, bool pending) {
+                ServiceSample input(sample(seq));
+                input.payload[2] = 1; // little-endian 256 at offset 1
+                auto candidate = ok(sample(seq));
+                candidate.estimate.payload[4] = 1;
+                candidate.estimate.payload[3] = excess ? 1 : 0;
+                auto d = g.step(input, ok(sample(seq)), candidate, pending);
+                if (pending) CHECK(g.finish_pending_candidate(input, candidate, d));
+                return d;
+            };
+            step(1, true, false); step(2, false, true);
+            auto held = step(3, true, true);
+            CHECK(held.event == "promotion_held" && held.reason == "validation.pressure");
+            CHECK(held.rule && held.rule->actual == 257 && held.rule->reference == 256);
+            CHECK(!g.comparison_eligible() && held.source == Source::baseline);
+            CHECK(step(4, false, false).event == "candidate_eligible");
+            step(5, true, true);
+            CHECK(!g.comparison_eligible());
+            CHECK(step(6, false, true).event == "candidate_eligible");
+        }},
+        {"release window boundary and consecutive trigger", [] {
+            ReleaseRule r;
+            r.window = 64; r.violations = 2;
+            RuleHistory h;
+            CHECK(!h.update(true, r));
+            for (int i = 0; i < 62; ++i) CHECK(!h.update(false, r));
+            CHECK(h.update(true, r));
+            CHECK(!h.update(false, r));
+            r.window = r.violations = 3;
+            h = {};
+            for (bool b : {true, true, false, true, true}) CHECK(!h.update(b, r));
+            CHECK(h.update(true, r));
+        }},
         {"observation remains incumbent-owned through qualification, fault, cancellation and retry", [] {
             auto contract = quick(); contract.observe_only = true;
             for (const auto fault : {TransportStatus::timeout, TransportStatus::disconnected}) {

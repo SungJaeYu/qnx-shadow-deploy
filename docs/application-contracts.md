@@ -5,7 +5,7 @@ ShadowDeploy accepts a same-host stream of acquisitions and runs the current and
 - Use a **scalar profile** for one numeric measurement and one estimated value and rate per acquisition. Set the contract, unit, and tolerances in the profile. The supplied scalar workers can run any such profile without code changes.
 - Use a **native application adapter** for application-defined messages or acceptance rules. Link a small trusted C or C++ adapter into a broker target and use the public worker and producer helpers. The interlock example uses two independent contact bytes and returns an enumerated byte.
 
-Existing range configurations, commands, and protocol-2 workers continue to use the range demonstration.
+Both application types support [named validation rules](#named-validation-rules) during live shadow qualification. Existing range configurations, commands, and protocol-2 workers continue to use the range demonstration.
 
 ## Run the examples
 
@@ -127,3 +127,56 @@ cmake --build build --target shadow-application my-worker shadowctl
 ```
 
 Start `build/shadowdeploy/shadow-application` with the matching native profile, your incumbent `build/my-worker`, and the producer, authority and control endpoints. Copy `interlock.manifest` to your deployment directory and set its contract, artifact, OS, architecture and candidate executable for your project. Keep the broker, any staged worker and the producer on the same ABI. Use distinct artifact labels for operator-visible releases.
+
+## Named validation rules
+
+Use [the coolant pressure policy](../examples/scalar_replay/validation.yaml) as a starting point.
+On the development host, install PyYAML if needed and compile the YAML to a regular broker profile.
+Pass the resulting file wherever the trial kit or broker expects a profile, including the profile argument to `run_comparison.sh`.
+
+```sh
+python3 -m pip install PyYAML
+python3 tools/compile_validation_profile.py examples/scalar_replay/validation.yaml /tmp/pressure.conf
+```
+
+### Run the pressure policy on a host
+
+From the repository root, use the compiled profile from the previous step. The last argument to the runner must be a new capture directory.
+
+```sh
+cmake -S examples/scalar_replay -B build-pressure -DBUILD_TESTING=OFF
+cmake --build build-pressure --target pressure-comparison --parallel 2
+sh examples/run_comparison.sh build-pressure/shadowdeploy/shadow-demo \
+  build-pressure/shadowdeploy/shadow-receive-authority /tmp/pressure.conf \
+  build-pressure/pressure-incumbent build-pressure/pressure.manifest \
+  examples/scalar_replay/recording.csv pressure-capture
+python3 tools/comparison_report.py pressure-capture
+```
+
+In the verified Linux run, the rule `validation.pressure_tracking` fired on sample 7, the third live observation over the 0.5 kPa limit. The independent receiver recorded all 12 incumbent outputs on time. The report returns **1** for a verified rejection, **0** for an eligible candidate with verified delivery, and **2** for incomplete evidence. Change the trigger in the YAML, compile it again, and choose a fresh capture directory to compare policies.
+
+### Connect your own fields
+
+The scalar profile's `quantity` supplies the field name and its `unit` supplies the unit. The pressure example uses `candidate.coolant_pressure` and `input.coolant_pressure`. For a native contract, declare the wire layout once in the YAML. The producer and workers must already exchange those values in the specified layout. For example, an application may accept a measured shaft speed and return a filtered speed under a different field name.
+
+```yaml
+base_profile: shaft-service.conf
+fields:
+  input:
+    shaft_rpm: {type: u16le, offset: 0, unit: rpm}
+  output:
+    filtered_rpm: {type: f32le, offset: 4, unit: rpm}
+validation:
+  rules:
+    - name: shaft_speed_error
+      compare: {actual: candidate.filtered_rpm, reference: input.shaft_rpm, metric: absolute_error}
+      violation: {above: 50, unit: rpm}
+      trigger: {mode: rolling_window, window_samples: 10, min_violations: 3}
+      action: reject_candidate
+```
+
+`candidate` and `baseline` use the output layout. `input` uses the input layout. Supported numeric encodings are `u8`, `u16le`, `f32le`, and `f64le`. Offsets start at zero. Map fields that are present on every sample. Optional channels, packed flags, scaling and other application-specific decoding belong in the native adapter. Use a common unit on both sides.
+
+Supported triggers are `{mode: immediate}`, `{mode: consecutive, count: 3}` and the rolling window above. A window can fire as soon as it contains the requested number of violations, including before it fills. The upper bound is 64 observations per rule and 16 rules per profile. A non-finite field value counts as a violation. A value on the threshold passes.
+
+Rules evaluate fresh pairs during live shadow qualification. A rejection ends the trial. A hold keeps the incumbent publishing and prevents eligibility or promotion until the trigger clears. Rejection takes precedence over a simultaneous hold. History starts fresh for each candidate. Existing transport, adapter, replay, handoff and probation checks still apply. A rule name, compared values, threshold and window count are recorded when it fires. Deploy the compiled profile to the target alongside the usual binaries. The target needs no YAML library.

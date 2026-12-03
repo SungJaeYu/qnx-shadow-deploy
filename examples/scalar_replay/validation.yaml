@@ -1,0 +1,27 @@
+base_profile: profile.conf
+validation:
+  rules:
+    - name: pressure_tracking
+      compare:
+        actual: candidate.coolant_pressure
+        reference: input.coolant_pressure
+        metric: absolute_error
+      violation:
+        above: 0.5
+        unit: kPa
+      trigger:
+        mode: rolling_window
+        window_samples: 10
+        min_violations: 3
+      action: reject_candidate
+    - name: version_disagreement
+      compare:
+        actual: candidate.coolant_pressure
+        reference: baseline.coolant_pressure
+        metric: absolute_error
+      violation:
+        above: 0.25
+        unit: kPa
+      trigger:
+        mode: immediate
+      action: hold_promotion

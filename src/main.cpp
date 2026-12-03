@@ -503,6 +503,15 @@ void serialize_sample(std::ostream& out, const SampleTelemetry& record) {
     json_string(out, decision.event);
     out << ",\"reason\":";
     json_string(out, decision.reason);
+    if (decision.rule && (decision.event == "promotion_held" || decision.event == "candidate_rejected")) {
+        const auto& rule = *decision.rule;
+        out << R"(,"release_rule":{"observed":)"; value(out, rule.actual);
+        out << R"(,"measured":)"; value(out, rule.reference);
+        out << R"(,"limit":)"; value(out, rule.limit);
+        out << R"(,"unit":)"; json_string(out, rule.unit);
+        out << R"(,"window":)" << rule.window << R"(,"count":)" << rule.count
+            << R"(,"required":)" << rule.required << '}';
+    }
     out << ",\"baseline_check\":\"" << decision.baseline_check
               << "\",\"candidate_check\":\"" << decision.candidate_check
               << "\",\"decision_latency_ms\":" << static_cast<double>(record.selected_ns - sample.acquired_ns) / 1e6

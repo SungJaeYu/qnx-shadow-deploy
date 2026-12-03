@@ -14,8 +14,13 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: Install the host profile compiler dependency
+        run: |
+          python3 -m venv "$RUNNER_TEMP/shadow-python"
+          "$RUNNER_TEMP/shadow-python/bin/python" -m pip install 'PyYAML>=6,<7'
+          echo "$RUNNER_TEMP/shadow-python/bin" >> "$GITHUB_PATH"
       - name: Configure with sanitizers
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DSHADOW_SANITIZERS=ON
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DSHADOW_SANITIZERS=ON -DPython3_EXECUTABLE="$RUNNER_TEMP/shadow-python/bin/python"
       - name: Build
         run: cmake --build build --parallel 2
       - name: Verify policy, real processes, and workbench API
