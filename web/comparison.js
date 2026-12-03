@@ -7,10 +7,10 @@ const displayReading = value => Number.isFinite(value) ? Number(value.toPrecisio
 function comparisonHeader(title, origin, verdict, metrics) {
   $("comparison-title").textContent = title;
   $("evidence-origin").textContent = origin;
-  $("comparison-verdict").textContent = pretty(verdict);
+  $("comparison-verdict").textContent = verdict === "eligible" ? "Eligible under configured checks" : pretty(verdict);
   $("comparison-verdict").setAttribute("data-state", verdict);
   $("evidence-metrics").replaceChildren();
-  for (const [label, value] of metrics) {
+  for (const [label, value] of [...metrics, ["Accuracy against independent ground truth", "Not evaluated by this view"]]) {
     const pair = document.createElement("div"), term = document.createElement("dt"), data = document.createElement("dd");
     term.textContent = label; data.textContent = available(value);
     pair.append(term, data); $("evidence-metrics").append(pair);
@@ -80,11 +80,13 @@ function showComparisonReport(r) {
     ["Maximum decision latency", r.max_decision_latency_ms == null ? null : `${displayReading(r.max_decision_latency_ms)} ms`],
     ["Maximum acquisition to receipt", r.max_acquisition_to_receipt_ms == null ? null : `${displayReading(r.max_acquisition_to_receipt_ms)} ms`]
   ]);
+  const notes = Object.entries(r.recorded_rules ?? {}).map(([name, entry]) =>
+    `Record-only rule ${name}: active on ${entry.samples} samples, first at #${entry.first_sequence}.`);
   const failure = r.first_failure;
   $("decision-summary").textContent = failure ? `First failure · ${describeSample(failure)}` :
     (r.verdict === "eligible" ? "Candidate qualified in the recorded observation window." : "No candidate failure sample was recorded.");
   const details = Array.isArray(failure?.details) ? failure.details : [];
-  $("sample-detail").textContent = [r.interrupted ? "Broker received a stop signal." : "", ...details, r.error].filter(Boolean).join(" ");
+  $("sample-detail").textContent = [r.interrupted ? "Broker received a stop signal." : "", ...notes, ...details, r.error].filter(Boolean).join(" ");
   if (failure && (r.field_rules || failure.violations?.length))
     showFields(failure, r.field_rules?.float64_le, r.field_rules_source);
 }
@@ -137,6 +139,8 @@ function showNativeRecording(rows) {
     const sample = observed[Number(picker.value) - 1];
     if (!sample) { $("field-table").hidden = true; $("sample-detail").textContent = "Select a recorded sample."; return; }
     $("sample-detail").textContent = describeSample(sample);
+    for (const rule of sample.recorded_rules ?? [])
+      $("sample-detail").textContent += ` · Record only: ${rule.name} (${rule.count}/${rule.window} above limit)`;
     showFields(sample, rules?.float64_le, rules ? "recorded" : "unavailable");
     if (!rules) $("sample-detail").textContent += ` · Input: ${available(sample.input)} · Incumbent: ${available(sample.baseline?.payload_hex)} · Candidate: ${available(sample.candidate?.payload_hex)}`;
   }

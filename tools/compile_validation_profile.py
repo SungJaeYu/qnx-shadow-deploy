@@ -127,7 +127,7 @@ def compile_profile(path, output_path=None):
             raise ValueError(f"expected finite nonnegative limit for {name}")
         window, count = trigger_counts(rule["trigger"])
         action = rule["action"]
-        if action not in ("hold_promotion", "reject_candidate"):
+        if action not in ("hold_promotion", "reject_candidate", "record_only"):
             raise ValueError(f"unknown action {action!r}")
         lines.append(f"validation.{name}={kind} {offset} {role} {ref_kind} {ref_offset} {above} {window} {count} {action} {unit}")
     output = "\n".join(lines) + "\n"

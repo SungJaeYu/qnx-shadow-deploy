@@ -24,9 +24,11 @@ int main() {
             auto c = quick();
             c.observe_only = true;
             ReleaseRule rule;
-            rule.name = "pressure"; rule.unit = "kPa"; rule.hold = true;
+            rule.name = "pressure"; rule.unit = "kPa"; rule.action = RuleAction::hold_promotion;
             rule.actual = {FieldType::u16, 3}; rule.reference = {FieldType::u16, 1};
             rule.window = 3; rule.violations = 2;
+            c.release_rules.push_back(rule);
+            rule.action = RuleAction::record_only;
             c.release_rules.push_back(rule);
             Supervisor g(c);
             auto step = [&](unsigned seq, bool excess, bool pending) {
@@ -42,12 +44,29 @@ int main() {
             step(1, true, false); step(2, false, true);
             auto held = step(3, true, true);
             CHECK(held.event == "promotion_held" && held.reason == "validation.pressure");
+            CHECK(held.recorded_counts[1] == 2);
             CHECK(held.rule && held.rule->actual == 257 && held.rule->reference == 256);
             CHECK(!g.comparison_eligible() && held.source == Source::baseline);
             CHECK(step(4, false, false).event == "candidate_eligible");
             step(5, true, true);
             CHECK(!g.comparison_eligible());
             CHECK(step(6, false, true).event == "candidate_eligible");
+        }},
+        {"record-only disagreement preserves promotion and its evidence", [] {
+            auto c = quick();
+            ReleaseRule rule;
+            rule.action = RuleAction::record_only;
+            rule.actual = {FieldType::u8, 0};
+            rule.reference = {FieldType::u8, 1};
+            c.release_rules.push_back(rule);
+            Supervisor g(c);
+            for (unsigned i = 1; i <= 3; ++i) {
+                ServiceSample input(sample(i));
+                input.payload[1] = 10;
+                auto d = g.step(input, ok(sample(i)), ok(sample(i)));
+                CHECK(d.recorded_counts[0] == 1 && !d.rule);
+                if (i == 3) CHECK(d.phase == Phase::probation && d.source == Source::candidate);
+            }
         }},
         {"release window boundary and consecutive trigger", [] {
             ReleaseRule r;

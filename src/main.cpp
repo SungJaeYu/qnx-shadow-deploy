@@ -435,6 +435,7 @@ struct SampleTelemetry {
     const shadow::Decision& decision;
     const shadow::AcquisitionTiming& timing;
     const shadow::ApplicationContract& app;
+    const std::vector<shadow::ReleaseRule>& rules;
     double seconds;
     std::optional<double> truth;
     shadow::Phase phase;
@@ -503,6 +504,22 @@ void serialize_sample(std::ostream& out, const SampleTelemetry& record) {
     json_string(out, decision.event);
     out << ",\"reason\":";
     json_string(out, decision.reason);
+    bool wrote_annotation = false;
+    for (std::size_t i = 0; i < record.rules.size(); ++i) {
+        const unsigned count = decision.recorded_counts[i];
+        if (!count) continue;
+        const auto& rule = record.rules[i];
+        out << (wrote_annotation ? "," : R"(,"recorded_rules":[)") << R"({"name":)";
+        wrote_annotation = true;
+        json_string(out, rule.name);
+        out << R"(,"observed":)"; value(out, rule.actual.read(record.candidate.estimate.payload));
+        out << R"(,"reference":)"; value(out, rule.reference.read(rule.reference_is_input ? sample.payload : record.baseline.estimate.payload));
+        out << R"(,"reference_source":)" << (rule.reference_is_input ? R"("input")" : R"("baseline")");
+        out << R"(,"limit":)"; value(out, rule.limit);
+        out << R"(,"unit":)"; json_string(out, rule.unit);
+        out << R"(,"window":)" << rule.window << R"(,"count":)" << count << R"(,"required":)" << rule.violations << '}';
+    }
+    if (wrote_annotation) out << ']';
     if (decision.rule && (decision.event == "promotion_held" || decision.event == "candidate_rejected")) {
         const auto& rule = *decision.rule;
         out << R"(,"release_rule":{"observed":)"; value(out, rule.actual);
@@ -1339,7 +1356,7 @@ int main(int argc, char** argv) {
             }
             if (!no_telemetry) {
                 const SampleTelemetry record{
-                    sample, b, c, decision, timing, app,
+                    sample, b, c, decision, timing, app, contract.release_rules,
                     seconds, trace.empty() && !external_input ? std::optional<double>{truth} : std::nullopt,
                     supervisor.phase(), active_owner, generation,
                     baseline ? baseline->pid() : -1, candidate ? candidate->pid() : -1,
