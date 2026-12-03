@@ -35,6 +35,7 @@ On a physical Raspberry Pi 4B, the candidate took over at sample 21 and disconne
 - **Pressure replay — configure your own validation policy.** Run the bundled pressure recording, edit `validation.yaml`, and replay the same input to see how the decision changes. This is the starting point for your own scalar recordings. [Source and sample data](examples/scalar_replay) · [Policy walkthrough](docs/application-contracts.md#run-the-pressure-policy-on-a-host)
 - **Interlock — handle a custom message and test rollback.** A C adapter reads two contact bytes. The host runner injects an invalid candidate output during probation so you can watch the previous worker resume. [Source](examples/interlock) · [Host commands and expected result](docs/application-contracts.md#run-the-examples)
 - **Ego-motion — compare two estimators.** Start with the bundled reference recording, then try a reversed-axis candidate on KITTI-360 or a learned wheel-speed correction on NCLT. [Source](examples/ego_motion) · [Bundled run](#run-the-bundled-reference-example) · [KITTI-360 rejection](#reproduce-the-wrong-turn-rejection) · [NCLT model guide](docs/guides/model-backed-motion.md)
+- **ROS 2 odometry — compare estimators on a live topic.** Subscribe to `/odom` on a Linux host and compare forward speed and yaw rate while the robot’s publisher keeps running. A 10 Hz test publisher lets you try it without a robot. [Observer source](examples/ego_motion/observe_ros2.py) · [Run the ROS 2 example](docs/field-comparison.md#observe-ros-2-odometry-on-linux)
 
 ## Integrate your application
 
