@@ -132,7 +132,10 @@ def first_comparison_failure(samples, by_sequence, received, meta, summary, deli
     else:
         issues.append(failure_at("output_delivery", "receipt_evidence_unavailable"))
     if not issues:
-        if summary.get("comparison_verdict") == "insufficient_evidence":
+        if (summary.get("comparison_verdict") == "insufficient_evidence" and samples
+                and samples[-1].get("event") == "promotion_held"):
+            issues.append(failure_at("promotion_held", samples[-1]["reason"], samples[-1]))
+        elif summary.get("comparison_verdict") == "insufficient_evidence":
             end = "candidate_observation_unavailable" if not any(candidate_observed(row) for row in samples) else "qualification_incomplete"
             issues.append(failure_at("missing_candidate_observation", end))
         elif delivery["status"] != "pass":
@@ -173,6 +176,9 @@ def first_comparison_failure(samples, by_sequence, received, meta, summary, deli
     if meta.get("application") == "scalar-v1" and first["reason"] in (
             "measurement_residual_exceeded", "baseline_measurement_residual_exceeded"):
         explain_scalar_residual(first, by_sequence, meta)
+    row = by_sequence.get(sequence, {})
+    if row.get("release_rule") and first["reason"] == row.get("reason"):
+        first["rule"] = dict(row["release_rule"], reference="release_rule")
     return first
 
 
@@ -226,7 +232,12 @@ def describe_failure(failure):
         def number(key):
             item = rule.get(key)
             return f"{item:.6g}" if finite(item) else "unavailable"
-        if rule["reference"] == "measurement":
+        if rule["reference"] == "release_rule":
+            details.append(f'Candidate {number("observed")} {unit}, reference {number("measured")} {unit}. '
+                           f'Absolute error limit {number("limit")} {unit}. '
+                           f'{number("count")} violations in a window of {number("window")}, '
+                           f'{number("required")} required.')
+        elif rule["reference"] == "measurement":
             details.append(
                 f'{rule["field"] or "Scalar value"} ({rule["worker"]}). Reference measurement {number("measured")} {unit}. '
                 f'Observed {number("observed")} {unit}. Absolute residual {number("absolute_residual")} {unit}. '

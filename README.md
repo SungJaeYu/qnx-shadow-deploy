@@ -10,6 +10,8 @@ On a physical Raspberry Pi 4B, the candidate took over at sample 21 and disconne
 
 [Verification records, reproduction, and release gates](docs/evaluator.md)
 
+[Configure release rules for your own numeric fields](docs/application-contracts.md#named-validation-rules) using YAML on the host.
+
 ## Integrate your application
 
 Build and install the [vehicle and mobile-robot trial kit](docs/field-comparison.md#run-on-the-host). Wrap your C or C++ estimator in the worker’s `update` callback and pass its source as `MOTION_CANDIDATE_SOURCE` to CMake. The starter maps timestamped forward speed and body yaw rate with units and validity bits. Set `deployment=observe` in the service profile. A separate receiver timestamps the incumbent’s output.

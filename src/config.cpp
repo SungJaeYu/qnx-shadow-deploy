@@ -50,6 +50,39 @@ std::string identifier(const std::string& value) {
     return value;
 }
 
+NumericField numeric_field(const std::string& type, const std::string& offset) {
+    NumericField field;
+    if (type == "f64le") field.type = FieldType::f64;
+    else if (type == "f32le") field.type = FieldType::f32;
+    else if (type == "u16le") field.type = FieldType::u16;
+    else if (type == "u8") field.type = FieldType::u8;
+    else throw std::invalid_argument("unknown numeric encoding");
+    field.offset = offset == "0" ? 0 : positive_integer(offset, SHADOW_APPLICATION_PAYLOAD_CAPACITY - 1);
+    return field;
+}
+
+ReleaseRule release_rule(const std::string& name, const std::string& value) {
+    ReleaseRule rule;
+    rule.name = identifier(name);
+    std::istringstream args(value);
+    std::string actual, offset, source, reference, ref_offset, above, window, count, action, extra;
+    if (!(args >> actual >> offset >> source >> reference >> ref_offset >> above >> window >> count >> action >> rule.unit)
+        || args >> extra)
+        throw std::invalid_argument("malformed compiled validation rule");
+    rule.unit = identifier(rule.unit);
+    rule.actual = numeric_field(actual, offset);
+    rule.reference = numeric_field(reference, ref_offset);
+    if (source != "input" && source != "baseline") throw std::invalid_argument("unknown reference source");
+    rule.reference_is_input = source == "input";
+    rule.limit = finite_number(above);
+    if (rule.limit < 0) throw std::invalid_argument("negative error limit");
+    rule.window = positive_integer(window, 64);
+    rule.violations = positive_integer(count, rule.window);
+    if (action != "hold_promotion" && action != "reject_candidate") throw std::invalid_argument("unknown action");
+    rule.hold = action == "hold_promotion";
+    return rule;
+}
+
 bool boolean(const std::string& value) {
     if (value == "true") return true;
     if (value == "false") return false;
@@ -91,7 +124,10 @@ ServiceConfig read_service_config(const std::string& path) {
         const auto value = worker_arg ? line.substr(separator + 1) : trim(line.substr(separator + 1));
         if (!seen.insert(key).second) throw std::invalid_argument(location + "duplicate key " + key);
         try {
-            if (key == "period_ms") contract.period_ns = positive_integer(value, 1000) * 1000000ULL;
+            if (key.rfind("validation.", 0) == 0) {
+                if (contract.release_rules.size() >= 16) throw std::invalid_argument("maximum 16 validation rules");
+                contract.release_rules.push_back(release_rule(key.substr(11), value));
+            } else if (key == "period_ms") contract.period_ns = positive_integer(value, 1000) * 1000000ULL;
             else if (key == "deadline_ms") contract.deadline_ns = positive_integer(value, 999) * 1000000ULL;
             else if (key == "observation_input_wait_ms") config.observation_input_wait_ms = positive_integer(value, 1000);
             else if (key == "qualification_samples") contract.qualification_samples = positive_integer(value, 1000000);
@@ -162,6 +198,12 @@ ServiceConfig read_service_config(const std::string& path) {
             throw std::invalid_argument("native-v1 does not use scalar residual settings");
     } else if (has_application || !app.id.empty()) {
         throw std::invalid_argument("expected application=scalar-v1 or application=native-v1");
+    }
+    for (const auto& rule : contract.release_rules) {
+        const auto reference_size = rule.reference_is_input ? app.input_size() : app.output_size();
+        if (!has_application || rule.actual.offset + rule.actual.width() > app.output_size() ||
+            rule.reference.offset + rule.reference.width() > reference_size)
+            throw std::invalid_argument("validation rule outside application payload: " + rule.name);
     }
     if ((!has_application && (seen.count("worker_argc") || !worker_fields.empty())) ||
         worker_fields.size() != worker_argc)

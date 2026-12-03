@@ -1,6 +1,7 @@
 #pragma once
 #include "shadow/protocol.hpp"
 #include <optional>
+#include <vector>
 #include <string>
 
 namespace shadow {
@@ -15,7 +16,36 @@ struct ApplicationContract {
     std::uint32_t adapter_abi() const { return native ? native->abi : 0; }
     ApplicationPeer peer() const { return {id, input_size(), output_size()}; }
 };
+// Scalar and native contracts can attach named release rules to live shadow samples.
+enum class FieldType { f64, f32, u16, u8 };
+struct NumericField {
+    FieldType type{};
+    unsigned offset = 0;
+    unsigned width() const {
+        switch (type) {
+        case FieldType::f64: return 8;
+        case FieldType::f32: return 4;
+        case FieldType::u16: return 2;
+        case FieldType::u8: return 1;
+        }
+        return 0;
+    }
+    double read(const Payload&) const;
+};
+struct ReleaseRule {
+    std::string name, unit;
+    NumericField actual, reference;
+    bool reference_is_input = true, hold = false;
+    double limit = 0;
+    unsigned window = 1, violations = 1;
+};
+struct RuleHistory {
+    std::uint64_t bits = 0;
+    unsigned count = 0;
+    bool update(bool violation, const ReleaseRule&);
+};
 struct Contract {
+    std::vector<ReleaseRule> release_rules;
     std::uint64_t deadline_ns = 10000000;
     double max_position_m = 1000;
     double max_velocity_mps = 100;
@@ -48,7 +78,13 @@ private:
 };
 enum class DurableCommit { waiting, authorized, confirmed, retryable_failure, indeterminate };
 
+struct RuleEvidence {
+    double actual, reference, limit;
+    unsigned window, count, required;
+    std::string unit;
+};
 struct Decision {
+    std::optional<RuleEvidence> rule;
     Phase phase = Phase::shadowing;
     Source source = Source::none;
     std::optional<ServiceEstimate> output;
@@ -82,6 +118,9 @@ public:
 private:
     void advance_shadow(const ServiceSample&, const ServiceEstimate& baseline, const ServiceEstimate& candidate,
                         const std::optional<ServiceEstimate>& previous, std::uint64_t interval_ns, Decision&);
+    bool rules_allow(const ServiceSample&, const ServiceEstimate& baseline, const ServiceEstimate& candidate,
+                     Decision&);
+    std::vector<RuleHistory> rule_history_;
     std::optional<ServiceEstimate> pending_previous_output_;
     Contract contract_;
     bool durable_ = false;

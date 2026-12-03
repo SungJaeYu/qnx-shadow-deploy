@@ -40,6 +40,52 @@ bool has_rollback_margin(const ServiceSample& sample, const ServiceEstimate& bas
 }
 } // namespace
 
+double NumericField::read(const Payload& bytes) const {
+    std::uint64_t raw = 0;
+    for (unsigned i = 0; i < width(); ++i)
+        raw |= std::uint64_t(bytes[offset + i]) << (8 * i);
+    if (type == FieldType::f64) {
+        double value;
+        std::memcpy(&value, &raw, sizeof(value));
+        return value;
+    }
+    if (type == FieldType::f32) {
+        const auto bits = static_cast<std::uint32_t>(raw);
+        float value;
+        std::memcpy(&value, &bits, sizeof(value));
+        return value;
+    }
+    return static_cast<double>(raw);
+}
+bool RuleHistory::update(bool violation, const ReleaseRule& rule) {
+    if ((bits >> (rule.window - 1)) & 1U) --count;
+    bits = (bits << 1) | static_cast<unsigned>(violation);
+    if (violation) ++count;
+    return count >= rule.violations;
+}
+bool Supervisor::rules_allow(const ServiceSample& sample, const ServiceEstimate& baseline,
+                             const ServiceEstimate& candidate, Decision& d) {
+    const ReleaseRule* fired = nullptr;
+    for (std::size_t i = 0; i < contract_.release_rules.size(); ++i) {
+        const auto& rule = contract_.release_rules[i];
+        const auto actual = rule.actual.read(candidate.payload);
+        const auto reference = rule.reference.read(rule.reference_is_input ? sample.payload : baseline.payload);
+        const bool violation = !std::isfinite(actual) || !std::isfinite(reference) ||
+                               std::abs(actual - reference) > rule.limit;
+        if (rule_history_[i].update(violation, rule) && (!fired || (fired->hold && !rule.hold))) {
+            fired = &rule;
+            d.rule = RuleEvidence{actual, reference, rule.limit, rule.window, rule_history_[i].count,
+                                  rule.violations, rule.unit};
+        }
+    }
+    if (!fired) return true;
+    eligible_ = false;
+    if (!fired->hold) phase_ = Phase::rejected;
+    d.event = fired->hold ? "promotion_held" : "candidate_rejected";
+    d.reason = "validation." + fired->name;
+    return false;
+}
+
 bool PositionResidualMonitor::accepts(const ServiceSample& sample, const ServiceEstimate& estimate,
                                       std::uint64_t interval_ns, const Contract& contract) {
     const auto& app = contract.application;
@@ -90,7 +136,7 @@ const char* name(Source s) {
     }
     return "none";
 }
-Supervisor::Supervisor(Contract c, bool candidate_started, bool durable) : contract_(c), durable_(durable),
+Supervisor::Supervisor(Contract c, bool candidate_started, bool durable) : rule_history_(c.release_rules.size()), contract_(c), durable_(durable),
     phase_(candidate_started ? Phase::shadowing : Phase::idle) {
     if (!c.deadline_ns || !c.period_ns || !c.qualification_samples || !c.probation_samples)
         throw std::invalid_argument("Contract timing and sample counts must be positive");
@@ -111,6 +157,7 @@ Decision Supervisor::stop_output(const std::string& reason) {
 bool Supervisor::begin_staging() {
     if (phase_ != Phase::idle && phase_ != Phase::rejected && phase_ != Phase::rolled_back) return false;
     phase_ = Phase::warming; qualified_ = 0; probation_ = 0; eligible_ = false;
+    std::fill(rule_history_.begin(), rule_history_.end(), RuleHistory{});
     last_candidate_.reset();
     candidate_residual_ = {};
     cancel_requested_ = false;
@@ -196,6 +243,7 @@ std::string check_observation(const ServiceSample& s, const Observation& o,
 void Supervisor::advance_shadow(const ServiceSample& sample, const ServiceEstimate& baseline,
                                 const ServiceEstimate& candidate, const std::optional<ServiceEstimate>& previous,
                                 std::uint64_t interval_ns, Decision& decision) {
+    if (!rules_allow(sample, baseline, candidate, decision)) return;
     if (qualified_ < contract_.qualification_samples) {
         ++qualified_;
         return;
@@ -330,8 +378,11 @@ bool Supervisor::finish_pending_candidate(const ServiceSample& s, const Observat
         if (contract_.observe_only && d.output) {
             advance_shadow(s, *d.output, c.estimate, pending_previous_output_, last_sample_interval_ns_, d);
             d.phase = phase_;
-        } else if (!contract_.application.id.empty() && qualified_ < contract_.qualification_samples)
+        } else if (!contract_.application.id.empty() && d.output &&
+                   rules_allow(s, *d.output, c.estimate, d) && qualified_ < contract_.qualification_samples) {
             ++qualified_;
+        }
+        d.phase = phase_;
     } else {
         phase_ = Phase::rejected;
         d.phase = phase_;
