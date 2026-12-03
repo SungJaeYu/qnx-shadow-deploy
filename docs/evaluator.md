@@ -12,7 +12,7 @@ complementary responsibilities. [QNX High Availability Framework](https://www.qn
 
 ## Try a configurable release policy
 
-The public video shows the motion adapter rejecting a candidate during a recorded drive and a separate QNX run recovering from a worker disconnect. To evaluate a policy of your own, follow the [host pressure replay](application-contracts.md#run-the-pressure-policy-on-a-host). On Linux the named rule rejected the candidate at sample 7 after three violations in a ten-observation window. All 12 incumbent outputs reached the independent receiver on time. The physical QNX results below cover the workloads and revisions listed in each record.
+The public video shows the motion adapter rejecting a candidate during a recorded drive and a separate QNX run recovering from a worker disconnect. To evaluate a policy of your own, follow the [host pressure replay](application-contracts.md#run-the-pressure-policy-on-a-host). Linux and the physical QNX Pi 4B produced the same result with the stock recording. The third pressure-tracking violation rejected the candidate at sample 7, and the independent receiver recorded all 12 incumbent outputs on time in each run. A second Pi replay held qualification at samples 9 and 10 and restored eligibility at sample 11. [Pi test conditions and results](application-contracts.md#pressure-replay-on-a-physical-raspberry-pi-4b)
 
 ## Physical QNX qualification example
 
