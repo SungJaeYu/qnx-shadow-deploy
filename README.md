@@ -44,7 +44,7 @@ On a physical Raspberry Pi 4B, the candidate took over at sample 21 and disconne
 
 ### Try the motion example
 
-Build and install the [vehicle and mobile-robot trial kit](docs/field-comparison.md#run-on-the-host). Wrap your C or C++ estimator in the worker’s `update` callback and pass its source as `MOTION_CANDIDATE_SOURCE` to CMake. The starter maps timestamped forward speed and body yaw rate with units and validity bits. Set `deployment=observe` in the service profile. A separate receiver timestamps the incumbent’s output.
+Build and install the [vehicle and mobile-robot trial kit](docs/field-comparison.md#run-on-the-host). Wrap your C or C++ estimator in the worker’s `update` callback and pass its source as `MOTION_CANDIDATE_SOURCE` to CMake. The starter maps timestamped forward speed and body yaw rate with units and validity bits. Set `deployment=observe` in the service profile. A separate receiver timestamps the incumbent’s output. On a ROS 2 Linux host, [observe a live odometry topic](docs/field-comparison.md#observe-ros-2-odometry-on-linux) with the same kit.
 
 ### Run the bundled reference example
 
