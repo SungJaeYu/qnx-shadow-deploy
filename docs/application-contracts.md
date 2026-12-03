@@ -159,10 +159,19 @@ In the verified Linux run, the rule `validation.pressure_tracking` fired on samp
 
 At commit `d49aec9`, the Mac cross-built `pressure-comparison` with QNX SDP 8.0.6 and `cmake/qnx8-aarch64.cmake`. The broker, both pressure workers and the independent receiver ran on the Pi in observation mode. Both trials used a 500 ms period and a 475 ms deadline.
 
-| Profile and input | Candidate events on the Pi | On-time incumbent receipts |
-| --- | --- | --- |
-| Original `validation.yaml` and `recording.csv` | As on Linux, `validation.pressure_tracking` rejected the candidate at sample 7 on the third violation in its 10-sample window. | 12/12 |
-| Only the original `version_disagreement` hold rule, with the original timestamps and a step from 210 to 212 kPa at sample 9 | Eligible at 8. The absolute difference between worker estimates exceeded 0.25 kPa at 9 and 10, then fell to 0.21875 kPa at 11. The broker recorded `candidate_eligible` again at 11. | 12/12 |
+| Profile and input | Candidate events on the Pi | On-time incumbent receipts | Original capture |
+| --- | --- | --- | --- |
+| Original `validation.yaml` and `recording.csv` | As on Linux, `validation.pressure_tracking` rejected the candidate at sample 7 on the third violation in its 10-sample window. | 12/12 | [Telemetry](evidence/pi4-pressure-2026-12-03/stock/telemetry.jsonl) · [Receiver receipts](evidence/pi4-pressure-2026-12-03/stock/authority.receipts) |
+| Only the original `version_disagreement` hold rule, with the original timestamps and a step from 210 to 212 kPa at sample 9 | Eligible at 8. The absolute difference between worker estimates exceeded 0.25 kPa at 9 and 10, then fell to 0.21875 kPa at 11. The broker recorded `candidate_eligible` again at 11. | 12/12 | [Telemetry](evidence/pi4-pressure-2026-12-03/hold-release/telemetry.jsonl) · [Receiver receipts](evidence/pi4-pressure-2026-12-03/hold-release/authority.receipts) |
+
+To recount deliveries from the repository root, match each receiver record to its broker sample and check its timestamp against the deadline:
+
+```sh
+for profile in stock hold-release; do
+    capture="docs/evidence/pi4-pressure-2026-12-03/$profile"
+    python3 tools/verify_output_receipts.py "$capture/telemetry.jsonl" "$capture/authority.receipts"
+done
+```
 
 ### Connect your own fields
 
