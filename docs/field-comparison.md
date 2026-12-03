@@ -85,6 +85,46 @@ Observation starts its own incumbent worker. Only a durable deployment broker op
 
 `ctest --test-dir build -R '^observe-comparison$' --output-on-failure` runs the host integration fixture. It mirrors scalar live samples from a simulated operational service, drives semantic rejection, a slow candidate, a disconnected candidate, cancellation and a healthy retry, and checks every benchmark receipt with the independent receiver. A separate run stops the observer and verifies that the simulated operational service continues producing outputs.
 
+### Observe ROS 2 odometry on Linux
+
+The optional ROS 2 Jazzy example runs the subscriber, comparison broker and independent receiver on the same Linux host. It subscribes to `nav_msgs/msg/Odometry` and compares two builds using copies of the received body twist. The operational publisher and its consumers keep their existing connection. No robot is needed for the walkthrough.
+
+From the repository root on a Linux host with ROS 2 Jazzy, `rclpy`, `nav_msgs`, CMake and C/C++ compilers:
+
+```sh
+source /opt/ros/jazzy/setup.bash
+cmake -S examples/ego_motion -B build-ros -DBUILD_TESTING=OFF -DMOTION_ROS2_OBSERVER=ON
+cmake --build build-ros --parallel 2
+cmake --install build-ros --prefix "$PWD/motion-kit-ros"
+```
+
+In a second ROS-sourced terminal, publish a steady 10 Hz test stream. Keep it running for the comparison. For a robot already publishing odometry, use its topic and skip this publisher.
+
+```sh
+ros2 topic pub -r 10 /shadow_demo/odom nav_msgs/msg/Odometry \
+  '{header: auto, child_frame_id: base_link, twist: {twist: {linear: {x: 1.0}, angular: {z: 0.4}}}}'
+```
+
+In the first terminal, capture 24 messages in a new directory:
+
+```sh
+python3 motion-kit-ros/bin/observe_ros2.py ros-capture --topic /shadow_demo/odom --samples 24
+python3 motion-kit-ros/host/comparison_report.py ros-capture --json > ros-capture/comparison.json
+ros2 topic echo /shadow_demo/odom --once --field header.stamp
+```
+
+With the supplied workers and timely delivery, expect `eligible` and 24/24 on-time incumbent receipts. The final command subscribes after the observer exits and receives a fresh message from the original publisher. Load `comparison.json` in the Workbench. The observer returns 0 for eligibility, 1 for a verified rejection, and 2 for an inconclusive comparison or setup failure. The independent receipts belong to the observation broker's copy of the incumbent.
+
+For your own topic, set `--topic /odom --body-frame base_link` to match its name and child frame. The frame must have x forward and z up. The example copies `twist.twist.linear.x` (m/s) and `twist.twist.angular.z` (rad/s) from the same message. A different frame requires an explicit transform before this mapping. Use a 10 Hz stream with the installed 100 ms period, 65 ms deadline and 125 ms input wait, or adapt the observe profile for your actual cadence. Supply your estimator with `-DMOTION_CANDIDATE_SOURCE=/absolute/path/to/worker.cpp` when configuring the kit.
+
+The subscriber uses best-effort delivery with a single pending message. The first matching message establishes discovery. Sample 1 is the next callback. Sequence numbers count callbacks admitted to the observation stream; DDS may discard earlier messages. `ros-stamps.csv` preserves the original ROS header timestamp alongside the local monotonic callback time used by the broker. The reported timing starts at callback entry. Sensor acquisition, DDS latency and delivery to the robot's control consumers need their own measurements.
+
+To exercise interruption while a comparison is active, run the integration test in the sourced shell. It starts its own publisher on a unique topic, checks the normal capture, terminates a second active observer and checks that a separate subscription receives three newly timestamped messages afterwards.
+
+```sh
+python3 tests/ros2_odometry.py motion-kit-ros
+```
+
 ## Build a target kit
 
 After sourcing the QNX SDP environment, run the following from the repository root. Use `qnx8-aarch64.cmake` for an AArch64 target. The [setup guide](qnx-setup.md) lists target runtime requirements.
