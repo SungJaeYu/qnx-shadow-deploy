@@ -4,6 +4,25 @@ QNX ShadowDeploy helps embedded teams evaluate a software update on a running de
 
 **[Watch the 2:33 QNX demo](https://youtu.be/FLvYFK48N_U)** · [Inspect a rejected update at 1:38](https://youtu.be/FLvYFK48N_U?t=98) · [See the standby deliver the same sample at 2:08](https://youtu.be/FLvYFK48N_U?t=128)
 
+## Run the host demo
+
+Run this example on Linux or macOS with CMake 3.20+, C11 and C++17 compilers, and Python 3.9+. It uses local worker processes and bundled inputs. If you already have the repository, start at its root. Otherwise, clone it first:
+
+```sh
+git clone https://github.com/SungJaeYu/qnx-shadow-deploy.git
+cd qnx-shadow-deploy
+```
+
+Build the two workers and start the Workbench:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake --build build --parallel 2
+python3 tools/serve.py
+```
+
+Open <http://127.0.0.1:8765>. Select **Attach a candidate to a running baseline** and click **Run demonstration**. The broker attaches the candidate after 20 inputs. Watch **Deployment decisions** for replay completion, promotion, and commit. **Output owner** switches to the candidate during probation, and the baseline retires at commit. A successful run shows **candidate committed** under **Deployment decisions** and **0** under **Missing outputs**. Leave the server running to open reports from the examples below.
+
 On QNX 8, the broker sends each sample to both worker processes with `MsgSend()`. Each worker receives it with `MsgReceive()` and returns its estimate with `MsgReply()`. Before sending, the broker sets a kernel timeout with `TimerTimeout()` to bound the wait for each exchange. In observation mode the existing estimator keeps supplying the output. In deployment mode the broker can switch to a qualified candidate at a sample boundary. [Broker implementation](src/process.cpp#L169-L172) · [Worker implementation](src/application_worker.cpp#L65-L91)
 
 On a physical Raspberry Pi 4B, the candidate took over at sample 21 and disconnected at sample 41 during its trial period. The original estimator had already processed that sample. The Pi’s independent receiver recorded its standby result **0.196 ms after sample 41 was acquired**. All 100 outputs arrived before their deadlines in this synthetic-input run (200 ms period, 10 ms decision deadline). [Replay and verify the recording](docs/evidence/pi4-rollback-demo/README.md)
@@ -22,13 +41,7 @@ Build and install the [vehicle and mobile-robot trial kit](docs/field-comparison
 
 ### Run the bundled reference example
 
-The kit includes 20 synthetic motion samples. On the host, run the installed example with a new capture directory.
-
-```sh
-python3 motion-kit/host/compare.py motion-kit/share/shadowdeploy/ego_motion/reference.csv host-capture
-```
-
-In the [Workbench](#run-the-host-demo), choose **Run evidence → Open recording or report** and select `host-capture/comparison.json`.
+Follow [Run on the host](docs/field-comparison.md#run-on-the-host) to build the kit, replay its 20 bundled samples, and open the resulting report.
 
 To run the same input on QNX, unpack the matching [target kit](docs/field-comparison.md#build-a-target-kit) and run from its top-level directory. Use a writable filesystem that supports FIFOs.
 
@@ -84,17 +97,7 @@ timing and load requirements.
 
 </details>
 
-## Run the host demo
-
-On Linux or macOS, use CMake 3.20+, C11 and C++17 compilers, and Python 3.9+.
-
-```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
-cmake --build build --parallel 2
-python3 tools/serve.py
-```
-
-Open <http://127.0.0.1:8765>. Select **Attach a candidate to a running baseline** and click **Run demonstration**. The broker attaches the candidate after 20 inputs. Watch **Deployment decisions** for replay completion, promotion, and commit. **Output owner** switches to the candidate during probation, and the baseline retires at commit. Inspect **Missing outputs** and save the trace with **Download JSONL**.
+## Configure and operate a service
 
 Choose per-service timing and a residual policy in the [service configuration](docs/guides/service-config.md).
 

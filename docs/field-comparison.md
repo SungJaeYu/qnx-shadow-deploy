@@ -4,19 +4,23 @@ This trial compares two stateful C++ estimators that feed a localization or diag
 
 ## Run on the host
 
-From the checkout, build and install the application, then use a recording from your stack or either public import below. The installed kit can be moved.
+On Linux or macOS, start at the repository root with CMake 3.20+, C11 and C++17 compilers, and Python 3.9+. Build the kit and replay its 20 bundled synthetic samples:
 
 ```sh
 cmake -S examples/ego_motion -B build-motion -DBUILD_TESTING=OFF
 cmake --build build-motion --parallel 2
 cmake --install build-motion --prefix "$PWD/motion-kit"
-
-# team.csv has header source_ns,forward_mps,up_rate_radps
-python3 motion-kit/host/encode_trace.py csv team.csv > motion.csv
-python3 motion-kit/host/compare.py motion.csv capture
+python3 motion-kit/host/compare.py motion-kit/share/shadowdeploy/ego_motion/reference.csv host-capture
 ```
 
-Open `capture/comparison.json` in the Workbench under **Run evidence**. The host command prints the same verdict, writes the report and preserves the broker recording and independent receiver log in `capture/raw/`. Use a new directory for each run. Existing results are preserved. Exit codes are 0 for eligible, 1 for rejected and 2 for incomplete, insufficient or invalid evidence. A missing receiver record prevents a passing verdict.
+Look for `eligible` and `Incumbent receipts 20/20` with zero late receipts. In the [Workbench](../README.md#run-the-host-demo), select **Run evidence → Open recording or report** and open `host-capture/comparison.json`. The original broker recording and receiver log are in `host-capture/raw/`. Choose a new capture directory for each run. Exit codes are 0 for eligible, 1 for rejected and 2 for incomplete, insufficient or invalid evidence.
+
+To use your own recording, supply a CSV named `team.csv` with the header `source_ns,forward_mps,up_rate_radps` and run:
+
+```sh
+python3 motion-kit/host/encode_trace.py csv team.csv > motion.csv
+python3 motion-kit/host/compare.py motion.csv team-capture
+```
 
 The host CLI and Workbench read the same versioned report. The report identifies the earliest confirmed failure sequence across input, candidate and delivery events. If two failures share a sequence, the independent delivery failure takes precedence. A short comparison can end with insufficient evidence and an unavailable failure sequence. The report keeps processed and planned inputs, valid candidate observations, and independent receipt evidence distinct. An absent receipt file means receipt evidence is unavailable. A missing receipt on a confirmed broker write is a delivery failure. The capture's source clock, the target's acquisition and decision times, and independent receiver times carry separate labels.
 

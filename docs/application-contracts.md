@@ -130,20 +130,14 @@ Start `build/shadowdeploy/shadow-application` with the matching native profile, 
 
 ## Named validation rules
 
-Use [the coolant pressure policy](../examples/scalar_replay/validation.yaml) as a starting point.
-On the development host, install PyYAML if needed and compile the YAML to a regular broker profile.
-Pass the resulting file wherever the trial kit or broker expects a profile, including the profile argument to `run_comparison.sh`.
-
-```sh
-python3 -m pip install PyYAML
-python3 tools/compile_validation_profile.py examples/scalar_replay/validation.yaml /tmp/pressure.conf
-```
+Start with the [runnable pressure policy](#run-the-pressure-policy-on-a-host), then [map your own fields](#connect-your-own-fields).
 
 ### Run the pressure policy on a host
 
-From the repository root, use the compiled profile from the previous step. The last argument to the runner must be a new capture directory.
+From the repository root on Linux or macOS, use CMake 3.20+, C11 and C++17 compilers, and Python 3.9+ with PyYAML. If PyYAML is missing, create a virtual environment with `python3 -m venv .venv`, activate it with `. .venv/bin/activate`, and run `python3 -m pip install PyYAML`. The bundled example succeeds when the report shows **rejected at sample 7** and **12/12 incumbent receipts** on time. Its final command returns exit code **1** for this expected rejection. Choose a fresh capture directory for each run.
 
 ```sh
+python3 tools/compile_validation_profile.py examples/scalar_replay/validation.yaml /tmp/pressure.conf
 cmake -S examples/scalar_replay -B build-pressure -DBUILD_TESTING=OFF
 cmake --build build-pressure --target pressure-comparison --parallel 2
 sh examples/run_comparison.sh build-pressure/shadowdeploy/shadow-demo \
@@ -154,6 +148,28 @@ python3 tools/comparison_report.py pressure-capture
 ```
 
 In the verified Linux run, the rule `validation.pressure_tracking` fired on sample 7, the third live observation over the 0.5 kPa limit. The independent receiver recorded all 12 incumbent outputs on time. The report returns **1** for a verified rejection, **0** for an eligible candidate with verified delivery, and **2** for incomplete evidence. Change the trigger in the YAML, compile it again, and choose a fresh capture directory to compare policies.
+
+### Change a policy and see the difference
+
+Copy `examples/scalar_replay/validation.yaml` to `examples/scalar_replay/review.yaml`. Keep it beside `profile.conf`: the compiler resolves `base_profile` relative to the YAML file. Each named rule specifies:
+
+- **Compare** — `actual` is a candidate output. Use an `input.` reference to check agreement with a measurement, or a `baseline.` reference to compare versions. The metric is `absolute_error`. Both fields and the threshold must use the same unit.
+- **Violation** — `above: 0.5` means an absolute difference greater than 0.5. A difference of exactly 0.5 passes.
+- **Trigger** — `{mode: immediate}` fires on one violation. `{mode: consecutive, count: 3}` requires three in a row. `{mode: rolling_window, window_samples: 10, min_violations: 3}` fires on the third violation in the most recent ten observations, even before ten samples have arrived.
+- **Action** — `record_only` annotates the sample while qualification continues. `hold_promotion` keeps the incumbent publishing until the trigger clears. `reject_candidate` ends qualification for this candidate.
+
+For a trial with a noisy sensor, change **both** action values in `review.yaml` to `record_only`. This lets you inspect when the estimates differ. Existing timing, application and handoff checks still apply. Recompile the edited YAML and repeat the same input with the binaries built above:
+
+```sh
+python3 tools/compile_validation_profile.py examples/scalar_replay/review.yaml /tmp/pressure-review.conf
+sh examples/run_comparison.sh build-pressure/shadowdeploy/shadow-demo \
+  build-pressure/shadowdeploy/shadow-receive-authority /tmp/pressure-review.conf \
+  build-pressure/pressure-incumbent build-pressure/pressure.manifest \
+  examples/scalar_replay/recording.csv pressure-review-capture
+python3 tools/comparison_report.py pressure-review-capture
+```
+
+On the bundled replay, look for eligibility at sample 8, a first disagreement at 5, and a first pressure-tracking annotation at 7. All 12 outputs still come from the incumbent in observation mode. On a target, pass the generated `.conf` to the broker; PyYAML is only needed on the authoring host.
 
 ### Pressure replay on a physical Raspberry Pi 4B
 
@@ -201,8 +217,6 @@ validation:
 
 `candidate` and `baseline` use the output layout. `input` uses the input layout. Supported numeric encodings are `u8`, `u16le`, `f32le`, and `f64le`. Offsets start at zero. Map fields that are present on every sample. Optional channels, packed flags, scaling and other application-specific decoding belong in the native adapter. Use a common unit on both sides.
 
-Supported triggers are `{mode: immediate}`, `{mode: consecutive, count: 3}` and the rolling window above. A window can fire as soon as it contains the requested number of violations, including before it fills. The upper bound is 64 observations per rule and 16 rules per profile. A non-finite field value counts as a violation. A value on the threshold passes.
-
-Set `action: record_only` to flag disagreement for review while qualification continues. For example, change the pressure profile's `version_disagreement` action from `hold_promotion` to `record_only` when the new filter is expected to differ. Each active window appears in the sample's `recorded_rules` alongside any release decision. The comparison report summarizes the first sequence and number of active samples per rule. The other checks still apply, including the example's separate pressure-tracking rejection rule. Choose a reference suitable for the application: a noisy input can disagree with an accurate filter. Eligibility describes the configured checks; assessing accuracy requires an independent reference.
+Each profile accepts up to 16 rules, and each rule can track up to 64 observations. A non-finite compared value counts as a violation when a sample reaches rule evaluation. Each active record-only window appears in the sample's `recorded_rules`; the comparison report summarizes the first sequence and number of active samples per rule. Eligibility describes the configured checks. Assessing accuracy requires an independent reference.
 
 Rules evaluate fresh pairs during live shadow qualification. A rejection ends qualification for that candidate. In observation mode, the broker continues the replay and the incumbent supplies the remaining outputs. A hold keeps the incumbent publishing and prevents eligibility or promotion until the trigger clears. Rejection takes precedence over a simultaneous hold. History starts fresh for each candidate. Existing transport, adapter, replay, handoff and probation checks still apply. A rule name, compared values, threshold and window count are recorded when it fires. Deploy the compiled profile to the target alongside the usual binaries. The target needs no YAML library.

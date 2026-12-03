@@ -22,7 +22,7 @@ view. The video's caption reports the result of the separate verifier.
 ## Replay and verify
 
 From the repository root, run `python3 tools/serve.py`, visit
-`http://127.0.0.1:8765`, and use **Open a recording** to select
+`http://127.0.0.1:8765`, and use **Run evidence → Open recording or report** to select
 [`broker.jsonl`](broker.jsonl). This displays the completed run. The
 screencast feeds the same rows through **Watch board stream** in batches
 to show both handovers. Its replay pace is edited for readability.
