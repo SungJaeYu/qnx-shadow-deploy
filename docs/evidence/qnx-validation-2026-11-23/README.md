@@ -1,6 +1,6 @@
 # Native QNX execution evidence
 
-Captured on 2026-11-23 from the existing image and binaries, with runtime source at `af72fba`. See [verification](../../verification.md#native-qnx-execution-2026-11-23) for results and limits. No SDK executable, image, license or credential is included here.
+Captured on 2026-11-23 from the existing image and binaries, with runtime source at `af72fba`. See [verification](../../validation/verification.md#native-qnx-execution-2026-11-23) for results and limits. No SDK executable, image, license or credential is included here.
 
 - `environment.json`: exact host/emulator configuration, reused artifact hashes, runtime build-ID comparisons and export checksums.
 - `results.json`: output of `tools/verify_qnx_logs.py` against the exported files.

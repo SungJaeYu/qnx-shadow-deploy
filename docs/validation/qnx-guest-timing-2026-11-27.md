@@ -9,7 +9,7 @@ continuous external service on target hardware are separate gates.
 | --- | --- |
 | [#1 Timing diagnosis](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/1) | Guest diagnosis scope met. A QNX kernel trace identified READY waits in one trial. A separate host trace bounded vCPU off-core time inside two marked misses. Stock native IPC handoffs and cadence target selection were corrected at the original budgets. The equal-priority miss and the later managed guest miss remain in the record. General default-budget robustness and hardware timing remain open. |
 | [#4 Active-path isolation](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/4) | Approved guest design scope met. The profiled guest preserved the baseline across admission refusal and delivered all authority records on time in the bounded receiver probes. The longer stall case missed a decision after the stall, with authority withheld. Production reaping still runs synchronously after the write. The reviewed bounded retirement design remains future implementation. Hardware resource budgets and repeatability remain open. |
-| [#5 Load and repeatability](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/5) | One of the five original fixed-grid idle runs passed strict timing. The six-arm profiled series added independent output delivery evidence and found timing and lifecycle verification failures. Qualification requires the complete [matrix](qnx-pi4-qualification.md#follow-up-issue-gates) after #1/#3/#4, including five runs of at least 10,000 samples and at least 20 cancel/retry cycles per condition. |
+| [#5 Load and repeatability](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/5) | One of the five original fixed-grid idle runs passed strict timing. The six-arm profiled series added independent output delivery evidence and found timing and lifecycle verification failures. Qualification requires the complete [matrix](../qnx-pi4-qualification.md#follow-up-issue-gates) after #1/#3/#4, including five runs of at least 10,000 samples and at least 20 cancel/retry cycles per condition. |
 
 ## Stock source revisions
 
@@ -75,7 +75,7 @@ The diagnostic broker rebuild patch (SHA-256 `856faf07bfcb92c321f9de59a0a27397e0
 | Host plugin | `71d98c4d9c1755dae2326e15e29c3410b32d927fe15a448b949f9caf331cb65c` |
 | Guest IFS | `ff076348efa6e13bc4283fbb69836e663b686cb04ebeb1fb0ebb11753d754772` |
 
-The host Running state identifies CPU residency of a QEMU thread. It includes emulation, guest load, guest broker/worker execution and host kernel work on that thread. This trace provides no guest thread-level attribution within the two missed intervals. An earlier [QNX kernel trace](evidence/qnx-qualification-follow-up.md#guest-scheduler-state-during-one-missed-decision) attributed 9.536 ms of one 11.992 ms guest miss to three nonoverlapping READY waits under two-loop contention. The waits occurred before native exchange, after reply and before the main thread returned from collection. That observation applies to its own trial. The instrumented host findings likewise apply to these two marked misses. Uninstrumented source revisions, other timing failures, and physical board behavior require separate evidence.
+The host Running state identifies CPU residency of a QEMU thread. It includes emulation, guest load, guest broker/worker execution and host kernel work on that thread. This trace provides no guest thread-level attribution within the two missed intervals. An earlier [QNX kernel trace](../evidence/qnx-qualification-follow-up.md#guest-scheduler-state-during-one-missed-decision) attributed 9.536 ms of one 11.992 ms guest miss to three nonoverlapping READY waits under two-loop contention. The waits occurred before native exchange, after reply and before the main thread returned from collection. That observation applies to its own trial. The instrumented host findings likewise apply to these two marked misses. Uninstrumented source revisions, other timing failures, and physical board behavior require separate evidence.
 
 ## Paired stock Release trials
 
@@ -116,7 +116,7 @@ admission was exercised.
 ## Reproduce the stock comparison
 
 Cross-build each source revision in a separate checkout using the same
-[QNX SDK and CMake toolchain](qnx-setup.md#cross-build) with
+[QNX SDK and CMake toolchain](../qnx-setup.md#cross-build) with
 `-DCMAKE_BUILD_TYPE=Release`. The recorded container used CMake 3.28.3,
 Ninja and QCC 12.2.0 for `gcc_ntox86_64`. Copy the broker, worker,
 candidate and manifest
@@ -179,7 +179,7 @@ Five fresh Release brokers at `8d8f455` ran in one idle guest boot with
 the fixed release grid and without the later admission profile. Each
 requested 10,000 inputs. Each reached its 20th cancel/retry and final
 commit, including trial 5, which failed after commit. The prior
-[acquisition-relative idle campaign](evidence/qnx-qualification-follow-up.md#final-source-qnx-sustained-idle-controls)
+[acquisition-relative idle campaign](../evidence/qnx-qualification-follow-up.md#final-source-qnx-sustained-idle-controls)
 completed five of five 10,000-input runs with 1,434–1,457 skipped
 nominal slots per run. It used an earlier runtime and a separate guest
 boot. The new campaigns therefore show the observed outcomes with
@@ -239,7 +239,7 @@ spawns it as the owned child. The child caps its `RLIMIT_AS` using
 through promotion and commit. The existing
 single candidate slot covers preparation and cleanup. This snapshot
 creates no reservation, and the CPU workload depends on external
-configuration. Follow the [guest profile setup](qnx-setup.md#candidate-admission-profile-for-the-qemu-guest) for the
+configuration. Follow the [guest profile setup](../qnx-setup.md#candidate-admission-profile-for-the-qemu-guest) for the
 exact launch command and the managed priority conditions.
 
 ### Reproduce the profiled lifecycle

@@ -43,11 +43,11 @@ On 2026-11-23 the owner ran `qnx_container.sh image` and `qnx_container.sh build
 - Broker/staging binaries import `ConnectAttach`, `MsgSend`, `TimerTimeout` and `posix_spawn`; worker/candidate binaries import `ChannelCreate`, `MsgReceive` and `MsgReply`.
 - The generated manifest declares `os=qnx` and `architecture=x86_64`.
 
-The [machine-readable record](evidence/qnx-cross-build.json) includes SHA-256 hashes, sizes and runtime dependencies. The SDK was installed after selecting the 8.0.6 patch set; the subsequent [release audit](evidence/qnx-release-audit-2026-11-23/README.md) matches all 260 installed package versions to its cached definition. Dynamic imports demonstrate that the QNX code path was compiled, not that its runtime behavior passed.
+The [machine-readable record](../evidence/qnx-cross-build.json) includes SHA-256 hashes, sizes and runtime dependencies. The SDK was installed after selecting the 8.0.6 patch set; the subsequent [release audit](../evidence/qnx-release-audit-2026-11-23/README.md) matches all 260 installed package versions to its cached definition. Dynamic imports demonstrate that the QNX code path was compiled, not that its runtime behavior passed.
 
 ## QNX image-generation checkpoint
 
-The owner subsequently ran the container `image` and `vm-image` actions from revision `cc10aa2`. The generated build timestamp is `2026-11-23T08:45:05+00:00`. Inspection found a nonempty IFS, a 278,589,952-byte raw disk, and a VMDK descriptor whose 544,121 sectors exactly match the raw file size. The generated system buildfile lists all five project executables, their candidate manifest and the required C++ runtime. Image hashes and partition sizes are recorded in [qnx-image-build.json](evidence/qnx-image-build.json). The image has not been mounted or booted to inspect its installed files.
+The owner subsequently ran the container `image` and `vm-image` actions from revision `cc10aa2`. The generated build timestamp is `2026-11-23T08:45:05+00:00`. Inspection found a nonempty IFS, a 278,589,952-byte raw disk, and a VMDK descriptor whose 544,121 sectors exactly match the raw file size. The generated system buildfile lists all five project executables, their candidate manifest and the required C++ runtime. Image hashes and partition sizes are recorded in [qnx-image-build.json](../evidence/qnx-image-build.json). The image has not been mounted or booted to inspect its installed files.
 
 At the image-generation checkpoint, host `qemu-system-x86_64` was not installed and the launch command had not run. The subsequent native execution below used the same image hashes and the existing launcher with explicit TCG emulation, temporary disk writes and no guest network.
 
@@ -55,7 +55,7 @@ At the image-generation checkpoint, host `qemu-system-x86_64` was not installed 
 
 The source checkout was clean at `af72fba664ec813e071572ac80495bf0e70c6edb`. The restricted session could read that checkout but could not write its Git configuration, so scoped documentation, evidence and validation tools were prepared in `/Users/yuseungjae/Desktop/qnx-shadow-deploy-validation`. The original checkout, five cross-built binaries and three image files were preserved. Runtime C++ code and all deadlines/assertions remained unchanged; neither cross-build nor image regeneration was needed.
 
-The owner installed Homebrew QEMU after the automated installation failed to resolve `formulae.brew.sh`. Docker socket access was checked and denied; native QEMU operated independently. The [environment record](evidence/qnx-validation-2026-11-23/environment.json) records exact arguments, executable hash, compiler metadata, package inventory and runtime build IDs. All [original target traces and diagnostics](evidence/qnx-validation-2026-11-23/README.md) were exported before VM shutdown and archive checksums matched on the host.
+The owner installed Homebrew QEMU after the automated installation failed to resolve `formulae.brew.sh`. Docker socket access was checked and denied; native QEMU operated independently. The [environment record](../evidence/qnx-validation-2026-11-23/environment.json) records exact arguments, executable hash, compiler metadata, package inventory and runtime build IDs. All [original target traces and diagnostics](../evidence/qnx-validation-2026-11-23/README.md) were exported before VM shutdown and archive checksums matched on the host.
 
 | Configuration | Observed value |
 | --- | --- |
@@ -69,7 +69,7 @@ The owner installed Homebrew QEMU after the automated installation failed to res
 | SDK integrity scope | 260 package records; nine selected assets match package size/SHA-512 metadata |
 | Runtime matching | libc, loader, libm, libgcc_s and libc++ build IDs match installed SDK package records |
 
-`qversion` and `uname` report 8.0.0. The later [release audit](evidence/qnx-release-audit-2026-11-23/README.md) separately matches all 260 installed IDs/versions to the cached 8.0.6 package definition. A fresh guest scan matches 164 distinct build IDs and the kernel package/version to that SDK. The boot kernel exposes no GNU build ID through `use -i`; no byte-for-byte guest kernel match is claimed. No missing, extra or mismatched package was found. QSC 1.7 and macOS/ARM remain outside the current 8.0.6 installation requirements. The no-network launcher caused expected `vtnet0` startup errors; the guest reached `Startup complete`. Boot also reported absent ACPI MCFG and PCID support. Host load measurement with `ps` was denied, so these runs used an uncontrolled host workload.
+`qversion` and `uname` report 8.0.0. The later [release audit](../evidence/qnx-release-audit-2026-11-23/README.md) separately matches all 260 installed IDs/versions to the cached 8.0.6 package definition. A fresh guest scan matches 164 distinct build IDs and the kernel package/version to that SDK. The boot kernel exposes no GNU build ID through `use -i`; no byte-for-byte guest kernel match is claimed. No missing, extra or mismatched package was found. QSC 1.7 and macOS/ARM remain outside the current 8.0.6 installation requirements. The no-network launcher caused expected `vtnet0` startup errors; the guest reached `Startup complete`. Boot also reported absent ACPI MCFG and PCID support. Host load measurement with `ps` was denied, so these runs used an uncontrolled host workload.
 
 Policy and staging executables returned 0 on QNX. The eleven scenarios were first run at their unchanged 20 ms period / 10 ms decision budget / 7.5 ms IPC cutoff, with 180 requested samples and default qualification/probation. Five stopped early due to timing:
 
@@ -104,16 +104,16 @@ The host verifier checks all 30 JSONL traces for native backend identity, sequen
 python3 tools/verify_qnx_logs.py docs/evidence/qnx-validation-2026-11-23/shadow-validation
 ```
 
-The fresh host Debug build and policy, staging, process and live-deployment suites passed. `workbench-api` failed during setup because the sandbox denied binding `127.0.0.1`; zero HTTP tests executed. The complete [CTest transcript](evidence/qnx-validation-2026-11-23/host-ctest.log) is preserved. Earlier host/API/sanitizer results above remain historical results, not a claim that this restricted rerun passed every suite.
+The fresh host Debug build and policy, staging, process and live-deployment suites passed. `workbench-api` failed during setup because the sandbox denied binding `127.0.0.1`; zero HTTP tests executed. The complete [CTest transcript](../evidence/qnx-validation-2026-11-23/host-ctest.log) is preserved. Earlier host/API/sanitizer results above remain historical results, not a claim that this restricted rerun passed every suite.
 
 ## Pre-board QNX campaign, 2026-11-26
 
-The [campaign record](evidence/qnx-preboard-campaign-2026-11-26.md)
+The [campaign record](../evidence/qnx-preboard-campaign-2026-11-26.md)
 documents fresh stock lifecycle and controlled-load runs, functional and
 default-budget IPC fixture outcomes, and stock and test-only operator
 cancellation. It includes failed and inconclusive attempts, configuration
-and artifact hashes. The [English lifecycle video](qnx-lifecycle-demo.mp4)
-is based on the separate [recorded same-broker run](evidence/live-lifecycle-2026-11-26.md),
+and artifact hashes. The English lifecycle video
+is based on the separate [recorded same-broker run](../evidence/live-lifecycle-2026-11-26.md),
 including its skipped nominal slot and strict verifier failure.
 
 ## QNX guest timing and admission, 2026-11-27 to 2026-11-28
@@ -134,7 +134,7 @@ That run separately recorded a 27.545 ms decision against a 25 ms budget during 
 
 ## Live-deployment timing observations
 
-During development on the non-real-time macOS host, a 100 ms period / 75 ms budget run stopped at sequence 19 with a 92.530 ms decision latency. A subsequent sanitizer run stopped at sequence 29 after commit with an 86.802 ms decision latency; its candidate exchange completed at 86.182 ms and release lateness was 36.226 ms. The precise source of host scheduling interference was not established. Both runs failed closed as required and are not counted as successful timing evidence. The failed normal run's last records were preserved in CTest diagnostics; the sanitizer run's [complete failed JSONL](evidence/host-deployment-deadline-failure.jsonl) was retained before further testing. It can be imported in the workbench and ends in `failed`.
+During development on the non-real-time macOS host, a 100 ms period / 75 ms budget run stopped at sequence 19 with a 92.530 ms decision latency. A subsequent sanitizer run stopped at sequence 29 after commit with an 86.802 ms decision latency; its candidate exchange completed at 86.182 ms and release lateness was 36.226 ms. The precise source of host scheduling interference was not established. Both runs failed closed as required and are not counted as successful timing evidence. The failed normal run's last records were preserved in CTest diagnostics; the sanitizer run's [complete failed JSONL](../evidence/host-deployment-deadline-failure.jsonl) was retained before further testing. It can be imported in the workbench and ends in `failed`.
 
 Live-deployment **functional** integration tests now declare a 200 ms period / 150 ms decision budget (112.5 ms IPC cutoff). This follows the observed host delays and separates lifecycle checks from target timing claims. The deliberate worker stall is still 250 ms and must time out. Exact acceptance/deadline boundaries remain in deterministic policy tests. The original scenario/API tests use 100/75 ms. Interactive defaults remain 20/10 ms. The CLI accepts `0 < deadline-ms < period-ms <= 1000` for explicit experiments.
 
@@ -142,7 +142,7 @@ Startup, replay and cancellation cleanup run in the background. Live shadow exch
 
 ## Captured host example
 
-Original trace, regenerated after the acquisition-spacing fix: [host-rollback.jsonl](evidence/host-rollback.jsonl).
+Original trace, regenerated after the acquisition-spacing fix: [host-rollback.jsonl](../evidence/host-rollback.jsonl).
 
 ```sh
 ./build/shadow-demo --worker ./build/shadow-worker --scenario rollback \
@@ -165,7 +165,7 @@ Percentiles use sorted samples with zero-based index `floor((N-1)*p)`. Decision 
 
 ## Captured late-deployment example
 
-The [workbench screenshot](workbench.jpg) and [host-live-deployment.jsonl](evidence/host-live-deployment.jsonl) come from the same browser-driven run. The server was configured with `--samples 100 --period-ms 100 --deadline-ms 75`; the selected demonstration stages the generated candidate manifest after 20 inputs.
+The [workbench screenshot](../workbench.jpg) and [host-live-deployment.jsonl](../evidence/host-live-deployment.jsonl) come from the same browser-driven run. The server was configured with `--samples 100 --period-ms 100 --deadline-ms 75`; the selected demonstration stages the generated candidate manifest after 20 inputs.
 
 | Item | Observed result |
 | --- | --- |
@@ -199,17 +199,18 @@ Under heavy scheduling interference, a timing scenario may fail closed. Preserve
 
 ## Physical QNX evidence
 
-The [physical campaign summary](evaluator.md#physical-qnx-qualification-example)
+The [physical campaign summary](../evaluator.md#physical-qnx-qualification-example)
 links to the published results for the deterministic-trace matrix on a Pi 4B
 at revision `6474d5a`. The dated guest timing failures above remain part of
 the evidence for their original configurations.
 
+The [November 30 supported-host reproduction](../evidence/qnx-gcp-host-2026-11-30.md) records the fresh QSC 2.0.4 installation, compiler output and shared-header verification result. Independent catalog signature validation and a whole-filesystem integrity audit were outside that run.
+
 ## Remaining validation gates
 
-1. Reproduce the installation with QSC 2.0.4+ on a supported x86-64 development host and capture fresh compiler output. Cached release membership and inspected guest provenance passed; independent catalog signature validation and a whole-filesystem integrity audit were not performed.
-2. Observe the gated SEND/REPLY timeout and cleanup matrix on the physical target and broaden cancellation/unblock interleavings near the deadline.
-3. Characterize timing and set resource budgets for the intended hardware, runtime configuration, and application workloads.
-4. Verify external delivery and recovery behavior for the intended output receiver and telemetry transport.
-5. Verify live sensor input, GPIO indication, and Ethernet relay on Pi 4B. Retain the board trace and build configuration.
+1. Observe the gated SEND/REPLY timeout and cleanup matrix on the physical target and broaden cancellation/unblock interleavings near the deadline.
+2. Characterize timing and set resource budgets for the intended hardware, runtime configuration, and application workloads.
+3. Verify external delivery and recovery behavior for the intended output receiver and telemetry transport.
+4. Verify live sensor input, GPIO indication, and Ethernet relay on Pi 4B. Retain the board trace and build configuration.
 
-See [QNX setup](qnx-setup.md) and [the roadmap](roadmap.md). No competition submission or target verification is implied by the host CI badge or screenshot.
+See [QNX setup](../qnx-setup.md) and [the archived roadmap](../archive/roadmap.md). No competition submission or target verification is implied by the host CI badge or screenshot.

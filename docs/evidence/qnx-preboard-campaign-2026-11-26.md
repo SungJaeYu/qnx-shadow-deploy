@@ -104,7 +104,7 @@ cleanup checks passed.
 All six runs had zero initial or skipped nominal slots. The maximum
 selection intervals across the three idle and three CPU attempts were
 110.324 ms and 119.973 ms respectively. This short collection used
-functional budgets. The earlier [controlled collections](../qnx-controlled-trials-2026-11-26.md)
+functional budgets. The earlier [controlled collections](../validation/qnx-controlled-trials-2026-11-26.md)
 used a 20 ms period and 10 ms deadline. They had 2/3 idle and 0/3 loaded
 passes for baseline-only, and 3/3 idle and 0/3 loaded passes for
 candidate-enabled rollback. The earlier images reused binaries without a
@@ -115,7 +115,7 @@ The separate native IPC fixture ran two attempts for each of SEND release,
 peer exit and timeout, and REPLY release, peer exit and timeout with late
 reply. It passed all 12 at the 112.5 ms functional budget (exit 0) and
 reported all 12 inconclusive at the 7.5 ms default IPC budget (exit 77).
-The [fixture protocol](../qnx-ipc-fixture.md) defines the wait, late
+The [fixture protocol](../validation/qnx-ipc-fixture.md) defines the wait, late
 completion and cleanup evidence required per attempt.
 
 The stock cancellation driver requested 44 inputs per case, with a
@@ -379,15 +379,11 @@ campaign tested operator cancellation at a larger observation budget.
 The separate native transport fixture supplies the SEND/REPLY timeout
 and unblock evidence.
 
-The [English lifecycle recap](../qnx-lifecycle-demo.mp4) draws from the
+The English lifecycle recap draws from the
 separate [recorded same-broker run](live-lifecycle-2026-11-26.md).
 Its 90/90 outputs had zero decision misses and one skipped nominal slot.
 The strict verifier exited 1. Its runtime revision was
-`ebd2c9c7cedd33d9d43b41fd56efe213e502b78d`. The video can be regenerated
-from the recorded summary with
-`python3 tools/render_lifecycle_demo.py docs/qnx-lifecycle-demo.mp4`.
-The checked-in MP4 SHA-256 is
-`2d1948db9fb94845225da4e1416f524c10542b2908871a5f9963ad2f1b0b4858`.
+`ebd2c9c7cedd33d9d43b41fd56efe213e502b78d`.
 
 ## Follow-up on the loaded crash driver
 
@@ -485,11 +481,11 @@ cannot assign the guest event to a particular host descheduling interval.
 | [#3](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/3) | Observe the default 7.5 ms SEND/REPLY matrix with peer exit, timeout, stale completion and cleanup. Extend cancellation observations to near-deadline ordering and the replay-to-live transition. The stock replay wait was observed but its exact request identity remains unverified. The test-only witness verified a single held replay request at the longer budget. |
 | [#4](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/4) | Review the bounded retirement and telemetry design after #1. Changing the production schedule requires design approval and evidence for waits, queue losses and cleanup under contention. |
 | [#5](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/5) | After #1/#3/#4 acceptance, run five trials of at least 10,000 samples and at least 20 cancel/retry cycles per condition at the unchanged default budget. Cover idle, CPU, memory, slow-reader and combined conditions. Preserve all outcomes and require stable baseline identity, cleanup, no unexpected misses and no output loss in non-failure scenarios. |
-| [#6](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/6) | The [English recap](../qnx-lifecycle-demo.mp4) and its linked source evidence cover the identified QNX guest's same-broker lifecycle with reproducible video generation. Publish the recap with the source revision, run parameters and its strict continuity limit. |
+| [#6](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/6) | The English recap and its linked source evidence cover the identified QNX guest's same-broker lifecycle with reproducible video generation. Publish the recap with the source revision, run parameters and its strict continuity limit. |
 | [#10](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/10) | Repeat installation and build with QSC 2.0.4 or later on a supported x86-64 development host and retain inventory, compiler output and architecture-specific hashes. |
 | [#11](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/11) | Provision the Pi 4B BSP and verify the VL53L0X I²C input and three-state GPIO LED through the matching target drivers. Use a recorded sensor trace for timed comparisons. |
 | [#12](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/12) | Run live Ethernet telemetry from the Pi to the laptop. Verify reconnect, producer identity, gap and drop accounting, board/dashboard count reconciliation, and behavior with a stalled reader. |
 
 The [Pi 4B qualification guide](../qnx-pi4-qualification.md) and the
-[pre-board pipeline](../preboard-pipeline.md) define the target procedure
+[pre-board pipeline](../guides/preboard-pipeline.md) define the target procedure
 and existing replay/relay paths.

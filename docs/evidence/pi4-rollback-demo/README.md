@@ -37,12 +37,3 @@ python3 tools/verify_output_receipts.py \
 
 The expected verdict is `pass`, with 100 matching output identities,
 100 absolute deadline matches and zero late or missing receipts.
-
-To regenerate the [captioned screencast](../../pi4-rollback-demo.mp4),
-use Node.js with Playwright available to Node, an installed Chrome browser,
-Python 3.9+, and FFmpeg with libx264. If Playwright was installed into a
-temporary directory, set `NODE_PATH` to its `node_modules` path.
-
-```sh
-node tools/render_pi4_rollback_demo.cjs docs/pi4-rollback-demo.mp4
-```

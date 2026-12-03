@@ -42,7 +42,7 @@ The default contract is defined in `Contract`:
 - Completion within the decision budget; IPC gets an earlier cutoff at 75% of that budget.
 - Consecutive qualifying candidate samples before promotion, followed by a bounded probation window.
 
-Each worker also has a position residual check against the current measured input. By default, the broker compares the absolute measurement-to-estimate difference with 1 m of slack plus a filter lag allowance. For each sample, it adds 2 m/s times the larger of the configured period and the elapsed acquisition interval to the previous lag allowance, then retains 75% of that sum for the slowest supported filter (alpha 0.25). The initial lag allowance is seeded at three times that sample's motion allowance. This gives a 1.12 m residual limit at the default 20 ms cadence. By default, a result becomes invalid on the fifth consecutive excess. The [service profile](service-config.md) can change the residual allowance and streak length and can disable the demo lag allowance. An in-limit result clears the streak. Structural, deadline and range checks run first.
+Each worker also has a position residual check against the current measured input. By default, the broker compares the absolute measurement-to-estimate difference with 1 m of slack plus a filter lag allowance. For each sample, it adds 2 m/s times the larger of the configured period and the elapsed acquisition interval to the previous lag allowance, then retains 75% of that sum for the slowest supported filter (alpha 0.25). The initial lag allowance is seeded at three times that sample's motion allowance. This gives a 1.12 m residual limit at the default 20 ms cadence. By default, a result becomes invalid on the fifth consecutive excess. The [service profile](guides/service-config.md) can change the residual allowance and streak length and can disable the demo lag allowance. An in-limit result clears the streak. Structural, deadline and range checks run first.
 
 The check runs independently for both live workers, including standby and the committed candidate, and on catch-up replay. A replay failure rejects preparation. Live residual state starts fresh for each candidate generation, while baseline state persists. The check uses measured input directly and can detect a frozen estimate on a moving trace or a sustained bias above its allowance. Stationary input can agree with a frozen estimate. Smaller biases, fewer consecutive excesses than configured, and input faults shared by measurement and estimate can go undetected. The default allowance assumes motion and noise consistent with the demo. A sustained transient outside that envelope can invalidate healthy results.
 
@@ -67,7 +67,7 @@ On candidate failure during probation, rollback requires a valid baseline estima
 
 Before publishing a candidate estimate at promotion or on any probation sample, including the commit boundary, the broker checks that the candidate's distance from the current baseline plus a one-sample baseline motion allowance fits within the 5 m selected-output step. The allowance assumes that the baseline estimate changes by at most 2 m/s over an interval no longer than the larger of the configured period and the latest observed acquisition interval. At a 20 ms interval the allowance is 0.04 m. When this margin is exhausted the broker rejects promotion or rolls back immediately, using the current baseline estimate if it is valid and continuous. Worker failures and operator cancellation keep their existing precedence. The built-in demo trajectory is compatible with this example motion envelope. Irregular acquisition gaps, external traces that move faster, and invalid standby results can still make fallback unavailable.
 
-Candidate errors after commit stop output because the baseline has been retired. After rejection or rollback, live mode accepts another candidate once cleanup completes. Qualification, probation and candidate continuity state reset for the new generation; baseline and selected-output state do not. In single mode, a commit ends staging. In continuous and durable modes, the committed worker becomes the incumbent and a new update can stage after cleanup. Restart behavior is described in the [deployment mode table](deployment-hook.md#choose-the-service-lifecycle).
+Candidate errors after commit stop output because the baseline has been retired. After rejection or rollback, live mode accepts another candidate once cleanup completes. Qualification, probation and candidate continuity state reset for the new generation; baseline and selected-output state do not. In single mode, a commit ends staging. In continuous and durable modes, the committed worker becomes the incumbent and a new update can stage after cleanup. Restart behavior is described in the [deployment mode table](guides/deployment-hook.md#choose-the-service-lifecycle).
 
 ## Process and transport ownership
 
@@ -98,7 +98,7 @@ One design for [issue #4](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/
 
 QNX uses a side-channel connection to avoid descriptor collisions. The worker intentionally does **not** enable `_NTO_CHF_UNBLOCK`, because that flag would require the server to handle unblock pulses before a timed-out sender can return. Startup still uses a pipe to exchange the channel identifier.
 
-Native IPC has run on an x86-64 QNX guest. See [verification](verification.md) for compiler, guest and timing evidence. The [AArch64 Pi 4B qualification procedure](qnx-pi4-qualification.md) covers separate project artifacts, the board-specific BSP and provisioned runtime. The generated manifest must identify the target OS, architecture and protocol of the same build as the candidate binary. A project cross-build provides executable and manifest artifacts. Board bootability and timing need evidence from the provisioned system.
+Native IPC has run on an x86-64 QNX guest. See [verification](validation/verification.md) for compiler, guest and timing evidence. The [AArch64 Pi 4B qualification procedure](qnx-pi4-qualification.md) covers separate project artifacts, the board-specific BSP and provisioned runtime. The generated manifest must identify the target OS, architecture and protocol of the same build as the candidate binary. A project cross-build provides executable and manifest artifacts. Board bootability and timing need evidence from the provisioned system.
 
 ## Timing and state preparation
 
@@ -108,7 +108,7 @@ slot, completion of previous work, and half a period after the previous
 acquisition. The half period is rounded up to a whole nanosecond.
 Continuity uses observed acquisition times. Live range input retains
 producer-relative pacing and producer timestamps. See [Periodic service
-continuity](preboard-pipeline.md#periodic-service-continuity).
+continuity](guides/preboard-pipeline.md#periodic-service-continuity).
 
 Acquisition, IPC receipt, and decision latency are separate intervals.
 The broker stops output when selection misses the decision budget. JSON
@@ -204,7 +204,7 @@ The worker entrypoint receives `MODE FAULT_AFTER` and must implement the local H
 
 JSONL schema 2 adds `deployment` records for commands, generation IDs, replay counts, last replayed sequence and candidate PID. Sample records retain baseline/candidate PIDs and the deployment generation. Schema 1 fault recordings remain readable in the workbench.
 
-During live qualification, the stdout path waits for both bounded exchanges. In dedicated output mode the broker checks candidate readiness as soon as the baseline returns. A pending candidate leaves the baseline in authority for this sample. The broker validates the current baseline, attempts its pipe write, then drains the original candidate exchange before the next submission. The omitted sample earns zero promotion credit and retains previously earned credit. Even with sufficient credit, promotion requires a validated candidate on the switch sample. A failed candidate exchange is rejected. Probation continues to require current fallback checks. [Telemetry and deadline semantics](demo.md)
+During live qualification, the stdout path waits for both bounded exchanges. In dedicated output mode the broker checks candidate readiness as soon as the baseline returns. A pending candidate leaves the baseline in authority for this sample. The broker validates the current baseline, attempts its pipe write, then drains the original candidate exchange before the next submission. The omitted sample earns zero promotion credit and retains previously earned credit. Even with sufficient credit, promotion requires a validated candidate on the switch sample. A failed candidate exchange is rejected. Probation continues to require current fallback checks. [Phase timing diagnostics](guides/workbench-diagnostics.md#phase-timing-diagnostics)
 
 The post-write drain, synchronous retirement and shared CPU and memory can still delay the next acquisition. A consistently slower candidate can stay in shadowing indefinitely. Use the omission counter, skipped nominal slots and write timestamps to distinguish these outcomes.
 
@@ -217,13 +217,13 @@ unreserved allocation headroom before candidate spawn, then locks the
 candidate's address space to 16 MiB across its lifetime. The snapshot
 does not reserve memory. The configured profile assumes managed
 background work below authority-capable priority. See [QNX setup](qnx-setup.md)
-for the launch contract and [guest timing and admission](qnx-guest-timing-2026-11-27.md)
+for the launch contract and [guest timing and admission](validation/qnx-guest-timing-2026-11-27.md)
 for measurements.
 
 For [issue #4](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/4),
 physical-target CPU and memory budgets, telemetry producer isolation,
 and implementation of the reviewed retirement and shutdown design remain
-open. The [retirement design record](qnx-guest-timing-2026-11-27.md#reviewed-deferred-retirement-design)
+open. The [retirement design record](validation/qnx-guest-timing-2026-11-27.md#reviewed-deferred-retirement-design)
 sets guest ownership and saturation rules. Define the authority capacity,
 allowed background workload, preparation and retirement budgets, and
 overflow recovery thresholds for the provisioned target.

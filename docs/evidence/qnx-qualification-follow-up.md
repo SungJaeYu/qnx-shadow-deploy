@@ -59,7 +59,7 @@ Thread CPU clock resolution alone supplies no validated absolute error bound.
 
 ## Same-broker cancellation and retry
 
-The [driver and independent verifier](../cancel-retry-cycles.md) require
+The [driver and independent verifier](../validation/cancel-retry-cycles.md) require
 20 canceled generations with a fresh live shadow sample, followed by
 qualification, probation and commit for generation 21. They check baseline
 PID continuity, selected source, worker retirement and summary counters.

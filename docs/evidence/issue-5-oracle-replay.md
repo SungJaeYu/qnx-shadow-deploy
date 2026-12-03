@@ -75,6 +75,6 @@ verdict failed. The write-completion observation alone cannot locate the
 delay inside or after the write syscall. The broker's documented fail-stop
 rule remains in effect.
 
-See the [verifier commands](../cancel-retry-cycles.md) for the two verdicts.
+See the [verifier commands](../validation/cancel-retry-cycles.md) for the two verdicts.
 Use the sensor-trace flag on the AArch64 fixture. Physical Pi 4B timing,
 live VL53L0X acquisition and the repeated load matrix remain open.

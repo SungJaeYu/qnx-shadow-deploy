@@ -75,7 +75,7 @@ python3 tools/verify_cancel_retry_cycles.py "$run" --samples 10000 --require-tim
 
 ### Profiled QNX guest
 
-Use the [QNX guest candidate profile](qnx-setup.md) on the configured
+Use the [QNX guest candidate profile](../qnx-setup.md) on the configured
 x86-64 guest. Run the current driver with the profile option and set the
 campaign timing explicitly.
 

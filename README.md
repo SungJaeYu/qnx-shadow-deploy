@@ -6,12 +6,9 @@ An estimator can pass simulation and still misread a vehicle's motion in the fie
 
 On QNX 8, the broker sends each sample to both worker processes with `MsgSend()`. Each worker receives it with `MsgReceive()` and returns its estimate with `MsgReply()`. Before sending, the broker sets a kernel timeout with `TimerTimeout()` to bound the wait for each exchange. In observation mode the existing estimator keeps supplying the output. In deployment mode the broker can switch to a qualified candidate at a sample boundary. [Broker implementation](src/process.cpp#L169-L172) · [Worker implementation](src/application_worker.cpp#L65-L91)
 
-On a physical Raspberry Pi 4B, the candidate took over at sample 21 and disconnected at sample 41 during its trial period. The original estimator had already processed sample 41, so the broker could select its result in the same cycle. An independent receiver on the Pi verified **100/100 on-time outputs** with synthetic input, a 200 ms sample period and a 10 ms decision deadline. [Watch the rollback](docs/pi4-rollback-demo.mp4) · [Replay and verify the recording](docs/evidence/pi4-rollback-demo/README.md)
+On a physical Raspberry Pi 4B, the candidate took over at sample 21 and disconnected at sample 41 during its trial period. The original estimator had already processed sample 41, so the broker could select its result in the same cycle. An independent receiver on the Pi verified **100/100 on-time outputs** with synthetic input, a 200 ms sample period and a 10 ms decision deadline. [Replay and verify the recording](docs/evidence/pi4-rollback-demo/README.md)
 
-- [Same-broker lifecycle · 40 seconds](docs/qnx-lifecycle-demo.mp4) follows replay and qualification through promotion, crash, rollback, retry, and commit in one recorded QNX guest run.
-- [Failure-first demo · 44 seconds](docs/native-qnx-demo.mp4) shows deadline failure and other decisions from separate archived QNX guest runs.
-
-[Video sources, reproduction, and release gates](docs/evaluator.md)
+[Verification records, reproduction, and release gates](docs/evaluator.md)
 
 ## Integrate your application
 
@@ -65,7 +62,7 @@ timing and load requirements.
 
 - [Application qualification recipes](docs/qualification.md) and [case results](docs/evidence/application-qualification-2026-11-29.md) for host, QEMU, and physical Pi runs.
 - **Host.** The local workbench runs the compiled broker and separate worker processes over POSIX pipes. The recorded crash-and-retry run selected all 90 outputs and skipped one nominal slot. [Host lifecycle record](docs/evidence/live-lifecycle-2026-11-26.md#host-functional-observation)
-- **QNX x86-64 in QEMU.** Native IPC validation passed the policy and staging checks, live deployment, and all 11 functional scenarios. The 11 scenarios used a 100 ms period and a 75 ms decision budget. At the default 20 ms period, 10 ms budget, and 7.5 ms IPC cutoff, five scenarios stopped early on deadline failures. [Original verification record](docs/verification.md#native-qnx-execution-2026-11-23)
+- **QNX x86-64 in QEMU.** Native IPC validation passed the policy and staging checks, live deployment, and all 11 functional scenarios. The 11 scenarios used a 100 ms period and a 75 ms decision budget. At the default 20 ms period, 10 ms budget, and 7.5 ms IPC cutoff, five scenarios stopped early on deadline failures. [Original verification record](docs/validation/verification.md#native-qnx-execution-2026-11-23)
 
 ![ShadowDeploy workbench during a host run](docs/workbench.jpg)
 
@@ -73,7 +70,7 @@ timing and load requirements.
 <summary>November 26 QNX guest results</summary>
 
 - **Crash, rollback, and retry.** The same broker rolled back to its baseline after the promoted candidate crashed, then staged and committed a fresh candidate. The run used a 200 ms period and a 150 ms decision budget. The strict timing check failed on one skipped nominal slot. A separate protocol v2 check accepted all 4 canonical replies and rejected all 73 noncanonical replies in its test matrix. [Lifecycle and protocol evidence](docs/evidence/live-lifecycle-2026-11-26.md)
-- **Cancellation and timing.** The broker accepted operator cancellation at a sample boundary and selected the baseline. With a 10 ms decision budget, two guest busy loops reproduced a first-input miss even with only the baseline running. In a separate gated IPC test at the unchanged 7.5 ms cutoff, direct thread-state observation passed 12/12 cases. The external `pidin` observer was inconclusive in all 12. [IPC fixture comparison](docs/qnx-ipc-fixture.md#observer-comparison-on-qnx-x86-64) · [Default-budget diagnosis](docs/evidence/qnx-preboard-campaign-2026-11-26.md#default-budget-guest-and-host-clock-comparison)
+- **Cancellation and timing.** The broker accepted operator cancellation at a sample boundary and selected the baseline. With a 10 ms decision budget, two guest busy loops reproduced a first-input miss even with only the baseline running. In a separate gated IPC test at the unchanged 7.5 ms cutoff, direct thread-state observation passed 12/12 cases. The external `pidin` observer was inconclusive in all 12. [IPC fixture comparison](docs/validation/qnx-ipc-fixture.md#observer-comparison-on-qnx-x86-64) · [Default-budget diagnosis](docs/evidence/qnx-preboard-campaign-2026-11-26.md#default-budget-guest-and-host-clock-comparison)
 
 </details>
 
@@ -89,9 +86,9 @@ python3 tools/serve.py
 
 Open <http://127.0.0.1:8765>. Select **Attach a candidate to a running baseline** and click **Run demonstration**. The broker attaches the candidate after 20 inputs. Watch **Deployment decisions** for replay completion, promotion, and commit. **Output owner** switches to the candidate during probation, and the baseline retires at commit. Inspect **Missing outputs** and save the trace with **Download JSONL**.
 
-Choose per-service timing and a residual policy in the [service configuration](docs/service-config.md).
+Choose per-service timing and a residual policy in the [service configuration](docs/guides/service-config.md).
 
-Use [the local deployment hook](docs/deployment-hook.md) to attach a candidate from an installer while the broker is running.
+Use [the local deployment hook](docs/guides/deployment-hook.md) to attach a candidate from an installer while the broker is running.
 
 <details>
 <summary>Operator-controlled staging and cancellation</summary>
@@ -129,6 +126,6 @@ for record expiry, best-effort telemetry and consumer responsibilities.
 
 </details>
 
-[Architecture](docs/architecture.md) · [QNX setup](docs/qnx-setup.md) · [Sensor replay and telemetry](docs/preboard-pipeline.md) · [Demo script](docs/demo.md) · [Roadmap](docs/roadmap.md)
+[Architecture](docs/architecture.md) · [QNX setup](docs/qnx-setup.md) · [Integration guides](docs/guides) · [Validation procedures and results](docs/validation)
 
 Development was assisted by OpenAI Codex. The project makes no certification claim and is independent of QNX. QNX is a trademark of its respective owner. SDK use is subject to QNX's terms. [MIT license](LICENSE)

@@ -105,7 +105,7 @@ time against the advertised deadline. If a shared-host run misses its
 budget, preserve the failure and compare it with an isolated run at the
 same period and deadline. Qualify the actual target under its expected
 deployment load before using these timings as an operating limit.
-[Measured failures and worker phases](evidence/hosted-deployment-hook-deadlines-2026-12-01.md).
+[Measured failures and worker phases](../evidence/hosted-deployment-hook-deadlines-2026-12-01.md).
 
 ## Choose the service lifecycle
 
@@ -229,7 +229,7 @@ detect stale or repeated sequences for a `producer_run_id`, and enforce
 its own timeout and safe state if output ceases. A service manager should supervise the three processes and apply a
 shutdown watchdog. The launcher reports their individual exit statuses.
 Telemetry is best effort and uses a separate pipe. See the
-[authority output contract](architecture.md#dedicated-authoritative-output).
+[authority output contract](../architecture.md#dedicated-authoritative-output).
 
 ### Recovery and storage failures
 

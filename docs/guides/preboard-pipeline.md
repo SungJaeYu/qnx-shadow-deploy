@@ -154,8 +154,8 @@ rollback at sample 41 (46 rows displayed, baseline owner). Both states
 identified `pi4-relay07`, native QNX IPC and producer run
 `130514961-16478520674667`. The final dashboard held all 120 samples and
 reported zero missing, malformed, oversized or evicted frames.
-[Live promotion](evidence/pi4-live-uart-2026-11-30/promotion.png) ·
-[Live rollback](evidence/pi4-live-uart-2026-11-30/rollback.png)
+[Live promotion](../evidence/pi4-live-uart-2026-11-30/promotion.png) ·
+[Live rollback](../evidence/pi4-live-uart-2026-11-30/rollback.png)
 
 ## Drive a demonstration LED
 
@@ -252,5 +252,5 @@ every requested input was acquired and selected, no observed nominal slot in
 the measured horizon was unoccupied, and no unexpected deadline failure occurred.
 Older traces retain their original criteria with continuity marked unavailable.
 
-See the [QNX guest timing and admission record](qnx-guest-timing-2026-11-27.md)
+See the [QNX guest timing and admission record](../validation/qnx-guest-timing-2026-11-27.md)
 for stock comparisons and the independent receiver observations.

@@ -37,7 +37,7 @@ separate qualification. [Public qualification result](https://github.com/SungJae
 
 ## Recorded physical Pi 4B rollback
 
-[Play the English MP4](pi4-rollback-demo.mp4). The workbench replays a physical
+The workbench replays a physical
 Raspberry Pi 4B run over QNX native IPC with synthetic input at a 200 ms
 period and a 10 ms decision deadline. The candidate takes output authority
 at sequence 21, and the baseline supplies the current result at sequence 41
@@ -47,32 +47,22 @@ verification](evidence/pi4-rollback-demo/README.md)
 
 ## Recorded same-broker lifecycle
 
-[Play the 40-second English MP4](qnx-lifecycle-demo.mp4). The illustrated
-summary follows one recorded QNX x86-64 guest run under QEMU TCG. It shows
+The archived trace follows one recorded QNX x86-64 guest run under QEMU TCG. It shows
 replay, fresh qualification, promotion at sequence 25, rollback at 27, and
 the second candidate's promotion at 32 and commit at 55. The strict timing
 verifier failed on one skipped nominal slot despite selecting all 90
 requested outputs.
 [November 26 lifecycle observations](evidence/live-lifecycle-2026-11-26.md#qnx-x86-64-guest-observation)
 
-Regenerate the MP4 from the repository root with Python 3.9+, ImageMagick
-(a `magick` executable with SVG support), a sans-serif font such as DejaVu
-Sans, and FFmpeg with libx264. The renderer reads the Markdown summary.
-Font and encoder choices may change the file bytes.
-
-```sh
-python3 tools/render_lifecycle_demo.py docs/qnx-lifecycle-demo.mp4
-```
 
 ## Archived native demo
 
-[Play the 44-second H.264 MP4](native-qnx-demo.mp4). English captions present
-individual decisions from original recordings in an edited sequence. The
+The archived traces record individual broker decisions. The
 source is the QNX x86-64 guest running in QEMU TCG on an ARM64 macOS host on
 2026-11-23, with archived runtime revision
 `af72fba664ec813e071572ac80495bf0e70c6edb`. See the
 [export checksums and original capture record](evidence/qnx-validation-2026-11-23/README.md)
-and [environment, configuration and reported outcomes](verification.md#native-qnx-execution-2026-11-23).
+and [environment, configuration and reported outcomes](validation/verification.md#native-qnx-execution-2026-11-23).
 
 | Archive trace | Shown sequence and event | SHA-256 |
 | --- | --- | --- |
@@ -89,20 +79,13 @@ rejected a slow candidate at sequence 2, then stopped at sequence 23 with a
 30.306 ms decision. Its summary records 22 selected outputs and one missing.
 Observed guest latencies describe these runs.
 
-Regenerate locally with Python, Pillow and an OpenCV/NumPy installation whose
-video backend supports H.264 encoding. Supply a TrueType font such as Arial
-and an output path. Font and encoder choices may change the file bytes.
-
-```sh
-python3 tools/render_native_demo.py --font /path/to/font.ttf docs/native-qnx-demo.mp4
-```
 
 ## QNX validation and release gates
 
 | Issue | Evidence available | Acceptance still required |
 | --- | --- | --- |
-| [#1](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/1) Timing diagnosis | The baseline alone missed the default 10 ms budget both before IPC entry and after a completed exchange. Later guest traces identified READY waits and bounded host vCPU off-core time in specific trials. [Guest timing record](qnx-guest-timing-2026-11-27.md) | Characterize timing on each intended target. |
-| [#3](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/3) Native IPC and cancellation | Direct procfs observation passed 12/12 cases at each of the 7.5 ms and 112.5 ms cutoffs. The native fixtures also verified the order of cancellation near expiry and during replay handoff, retry, and cleanup. [Native boundary cases](qnx-cancel-boundaries.md) | The stock delayed worker also passed the same-request replay check and cleanup on QNX x86-64. Physical timing is tracked separately. |
+| [#1](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/1) Timing diagnosis | The baseline alone missed the default 10 ms budget both before IPC entry and after a completed exchange. Later guest traces identified READY waits and bounded host vCPU off-core time in specific trials. [Guest timing record](validation/qnx-guest-timing-2026-11-27.md) | Characterize timing on each intended target. |
+| [#3](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/3) Native IPC and cancellation | Direct procfs observation passed 12/12 cases at each of the 7.5 ms and 112.5 ms cutoffs. The native fixtures also verified the order of cancellation near expiry and during replay handoff, retry, and cleanup. [Native boundary cases](validation/qnx-cancel-boundaries.md) | The stock delayed worker also passed the same-request replay check and cleanup on QNX x86-64. Physical timing is tracked separately. |
 | [#4](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/4) Active-path isolation | The dedicated pipe delivered 300/300 authority records with 104 dropped telemetry records in a QNX guest. Closing the authority reader stopped output with exit 4. The physical campaign independently verified delivery under its declared load and telemetry-reader pauses. [Dedicated output contract](architecture.md#dedicated-authoritative-output) | Determine CPU and memory admission limits for the intended application and target. |
 | [#5](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/5) Repeatability | The [physical campaign](#physical-qnx-qualification-example) completed the five-condition workload matrix. All six earlier direct-file QEMU trials missed strict cadence despite 90/90 selected outputs. A separate default-budget cancellation run recorded 640/640 selected outputs, zero decision misses, and 68 skipped slots. [Cancellation campaign](evidence/qnx-qualification-follow-up.md#same-broker-cancellation-and-retry) · [Guest trial results](evidence/qnx-preboard-campaign-2026-11-26.md#follow-up-on-the-loaded-crash-driver) | Requalify for other images, revisions, and workloads. |
 | [#10](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/10) Supported build host | On a GCP x86-64 Ubuntu 24.04.5 Server image with the full Desktop package, QSC 2.0.4 installed a fresh Conservative baseline. All 260 package versions matched, and the build produced 21 ELF executables. The file verifier exited 4 on a header shared by two packages. Its contents matched both manifests. [Build and QEMU validation](evidence/qnx-gcp-host-2026-11-30.md) · [Earlier Mac audit](evidence/qnx-release-audit-2026-11-23/README.md) | Closed for this host configuration. |

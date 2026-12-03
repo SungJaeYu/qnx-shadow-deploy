@@ -26,7 +26,7 @@ cmp model.json "$motion/nclt-wheel-model.json"
 
 The training and held-out trace SHA-256 values are `4eee217d7485ec7656476e0f7e7bb8495e34ec569b2f7f41f8038d5f2f809a5e` and `a7d6cbfeb9da235de26a8164fce5778a713da405718db3fcc2bd8c720cf9df0a`. The stock model SHA-256 is `fb192dab585005c2c8009e9c266de00cd12380ba829ea30bd752ea28282e6c98`.
 
-Configure the motion example with `MOTION_MODEL_FILE` to add the worker to the build and install. Python 3.9 or newer validates and embeds the exact model file during configuration. The default motion starter remains usable without a model. To cross-build, use the matching QNX toolchain and runtime as described in the [motion kit instructions](field-comparison.md#build-a-target-kit).
+Configure the motion example with `MOTION_MODEL_FILE` to add the worker to the build and install. Python 3.9 or newer validates and embeds the exact model file during configuration. The default motion starter remains usable without a model. To cross-build, use the matching QNX toolchain and runtime as described in the [motion kit instructions](../field-comparison.md#build-a-target-kit).
 
 ```sh
 cmake -S examples/ego_motion -B build-model -DCMAKE_BUILD_TYPE=Release \
@@ -63,7 +63,7 @@ python3 host/evaluate_nclt.py observed-model "$held_out/gps.csv"
 
 Export a second model with `train ... --bias-shift-mps 3`, configure a separate build with that model, and repeat the same trace and profile. The added `3 m/s` intercept is an intentional regression. The comparison report identifies the replay rejection under the `2 m/s` forward-speed residual limit. If a regression is rejected during preparation, no live candidate outputs are available for paired accuracy. The incumbent's independently received outputs and the original timing remain part of the run.
 
-For live shadow output, use the read-only mirror and independent receiver described in [the observation workflow](field-comparison.md). Point the observation broker at the candidate manifest from the model kit and preserve the benchmark receiver's output with the acquisition records. This arrangement keeps the running application's operational output on its own path.
+For live shadow output, use the read-only mirror and independent receiver described in [the observation workflow](../field-comparison.md). Point the observation broker at the candidate manifest from the model kit and preserve the benchmark receiver's output with the acquisition records. This arrangement keeps the running application's operational output on its own path.
 
 ## macOS host observations
 
@@ -113,7 +113,7 @@ The guest revalidation used source `07e2440`, the same SDK, guest image and 125 
 
 The independent calculation reproduced all 54 model outputs in each eligible run. During the diagnostic stock replay, the 54 valid replies averaged 1.680 ms with IPC and reached a maximum of 2.621 ms. The stock benchmark took 433.178 µs for 1,000 warm-up calls and averaged 107.140 ns per steady call. The replacement took 390.413 µs to warm up and averaged 106.970 ns per steady call. The worker and comparison preflight both returned 2 for a mismatched model hash before capture. Guest records again yielded the 38 paired GPS observations and the same speed and angular-rate metrics above.
 
-The guest bench used a recorded-packet producer, an observation broker on a private FIFO and an independent receiver on a separate output FIFO. A macOS bench also used an open-ended observation broker, staged the stock candidate over stdin and recorded a clean operator stop after 60 independent receipts. These are controlled feeds of recorded samples. The Pi results in the [field evidence](evidence/field-comparison.md) use the classical motion workers. The exact guest model revalidation archive SHA-256 is `6f4095be9144ec52752ca99fb9fdeeaf878ac56e4856fe8034da65a05db14d92`.
+The guest bench used a recorded-packet producer, an observation broker on a private FIFO and an independent receiver on a separate output FIFO. A macOS bench also used an open-ended observation broker, staged the stock candidate over stdin and recorded a clean operator stop after 60 independent receipts. These are controlled feeds of recorded samples. The Pi results in the [field evidence](../evidence/field-comparison.md) use the classical motion workers. The exact guest model revalidation archive SHA-256 is `6f4095be9144ec52752ca99fb9fdeeaf878ac56e4856fe8034da65a05db14d92`.
 
 | Revalidated guest artifact | SHA-256 |
 | --- | --- |

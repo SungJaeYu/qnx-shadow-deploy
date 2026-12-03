@@ -1,27 +1,4 @@
-# Demonstration script
-
-[Play the archived QNX guest demonstration](native-qnx-demo.mp4) or see [how to reproduce it](evaluator.md#archived-native-demo).
-
-## Core message
-
-"A process can be alive and still be wrong. ShadowDeploy tests a candidate on the same input stream before allowing it to supply output."
-
-Use an actual QNX build and target recording for a competition submission claiming QNX execution. The current host workbench is a development demonstration. Keep the backend label visible.
-
-## Three-minute sequence
-
-| Time | Action | Explanation |
-| --- | --- | --- |
-| 0:00–0:20 | Show baseline-only operation, then attach the separate candidate | The baseline PID stays unchanged while recent inputs prepare candidate state |
-| 0:20–0:55 | Show replay completion/live qualification, then run **Reject a unit conversion error** | The candidate is alive but returns the wrong scale; the baseline retains authority |
-| 0:55–1:25 | Run **Reject a delayed response** | A bounded wait rejects a late candidate; show the observed missing-output count |
-| 1:25–2:05 | Run **Promote, then recover from a crash** | Show qualification, boundary promotion and fallback to the current baseline sample |
-| 2:05–2:35 | Show the native IPC source, target console and a recorded trace | Explain where QNX message passing and timeout behavior are used |
-| 2:35–2:55 | Show limitations and next milestone | Fallback exists only during probation; target timing is measured under a declared workload |
-
-The script should stay below three minutes. Use an English voiceover or English captions. Do not edit out a missing-output count or substitute simulated timing for measured target timing.
-
-In the host workbench, **Attach a candidate to a running baseline** invokes the generated manifest after 20 inputs. The event list shows replay completion and subsequent live promotion; the downloaded JSONL includes replay counts and the last replayed sequence. For cancellation/retry use the stdin workflow in the README; the browser does not yet send live operator commands.
+# Workbench scenarios and phase timing
 
 ## Reproducible scenario outcomes
 
@@ -97,7 +74,7 @@ reached at the check before entering transport.
 
 The direct call removes the dispatch wakeup before IPC and the future handoff
 after IPC in the single-worker path. The
-[sequence-one guest trace](evidence/qnx-qualification-follow-up.md#guest-scheduler-state-during-one-missed-decision)
+[sequence-one guest trace](../evidence/qnx-qualification-follow-up.md#guest-scheduler-state-during-one-missed-decision)
 observed 9.536 ms across three guest broker READY-to-RUNNING intervals.
 Returning from native IPC still depends on scheduling the caller. Host vCPU
 residency requires separate, time-correlated host evidence.
@@ -124,7 +101,3 @@ With two guest busy loops, both runs stopped on input 1 with one decision
 miss and 179 unprocessed inputs. Distinguishing guest scheduling from host
 vCPU descheduling requires a synchronized host observation.
 [Recorded comparison](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/1#issuecomment-7185398101)
-
-## Submission preparation
-
-The intended category is **Developer Tooling & Host Tools**. Review the [official rules](https://qnx.devpost.com/rules) before submitting. Provide the public repository, open-source license, reproducible QNX build/run instructions, evidence of meaningful QNX use, and a public demonstration video. No submission has been made by creating this repository.

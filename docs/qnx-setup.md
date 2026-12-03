@@ -55,7 +55,7 @@ The stock candidate measured 822 mapped and resident 4 KiB pages (about
 values. It completed uncapped and failed under the locked cap. A privileged
 launch control verified rejection of an attempt to raise the hard limit.
 These external launcher controls preceded the broker-owned launch path.
-See [the guest timing record](qnx-guest-timing-2026-11-27.md) for the
+See [the guest timing record](validation/qnx-guest-timing-2026-11-27.md) for the
 separate stock and fault-injection results.
 
 The profile is for one trusted, non-forking candidate adapter. The ceiling
@@ -169,7 +169,7 @@ For that manual image, provide the project's target binaries, generated manifest
 
 ## Run on the target
 
-See [the local deployment hook](deployment-hook.md) for `shadowctl` setup and the guest functional example.
+See [the local deployment hook](guides/deployment-hook.md) for `shadowctl` setup and the guest functional example.
 
 Place the binaries and generated manifest in one executable directory. For the container-generated image, use `cd /system/bin/shadowdeploy`. The staging tests require a writable `/tmp`. The system partition may be read-only; save logs in `/data` or another writable location. Then run:
 
@@ -236,7 +236,7 @@ Capture the serial session on the Mac, for example with `script -q serial-origin
 - [x] Exercise cancel/retry, replay failure and backlog overflow; record baseline PID continuity in live runs.
 - [x] Verify observed native timeout return, child exit, connection cleanup and rejection of stale observations across retries.
 - [x] Observe SEND- and REPLY-blocked timeout behavior in the gated QEMU fixture at 112.5 ms.
-- [x] Observe all 12 cases at the 7.5 ms cutoff via direct procfs observation on x86-64 QEMU. The external observer was inconclusive. [Fixture evidence](qnx-ipc-fixture.md#observer-comparison-on-qnx-x86-64)
+- [x] Observe all 12 cases at the 7.5 ms cutoff via direct procfs observation on x86-64 QEMU. The external observer was inconclusive. [Fixture evidence](validation/qnx-ipc-fixture.md#observer-comparison-on-qnx-x86-64)
 - [ ] Observe the gated SEND/REPLY matrix on the physical target.
 - [x] Verify sample continuity across promotion and rollback; preserve default-budget missing outputs.
 - [ ] Measure decision and release timing under declared CPU/memory load with chosen priorities.

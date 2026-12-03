@@ -24,7 +24,7 @@ may require a separate module-specific calibration.
 
 ## ShadowDeploy handoff
 
-Follow the repository's `docs/live-range-input.md` contract. The reader's
+Follow the repository's [live range input contract](../../../docs/guides/live-range-input.md). The reader's
 wire stdout is exactly ASCII `mm <sequence> <acquired_ns> <range_mm>\n`.
 The sequence starts at 1 each launch. Each sample is timestamped once using
 `CLOCK_MONOTONIC` when the reader observes the device's new-sample-ready status.

@@ -211,7 +211,7 @@ Acceptance for the explicit functional runs:
   exits 77 when the behavioral assertions pass and that state capture is
   missing. This leaves delayed REPLY observation inconclusive. A stopped
   receiver alone cannot establish SEND.
-- Use the [fixture guide](qnx-ipc-fixture.md) to judge each of the six
+- Use the [fixture guide](validation/qnx-ipc-fixture.md) to judge each of the six
   SEND/REPLY cases at both IPC cutoffs. Both attempts for a case must pass
   before claiming coverage for that cutoff; retain every failed and
   inconclusive attempt. Check observation, cleanup and recovery evidence.
@@ -322,7 +322,7 @@ The historical 2026-11-26 QEMU comparison can be reanalyzed using
 scenario with and without two busy loops. Keep that result separate from
 the baseline-only controls. The legacy trace bundle lacks the per-attempt
 cleanup records required by the new collector. The [QEMU trial
-record](qnx-controlled-trials-2026-11-26.md) reports the two collections.
+record](validation/qnx-controlled-trials-2026-11-26.md) reports the two collections.
 
 ## Export native evidence
 

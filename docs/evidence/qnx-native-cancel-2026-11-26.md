@@ -65,7 +65,7 @@ a supported x86-64 host and QSC 2.0.4 or later.
 The follow-up fixture run used the same QEMU IFS and disk with separately
 built test executables from `d979bec3ea4b7c6d1865825cf2e492c0839a2333`.
 All 12 attempts passed at 112.5 ms. All 12 default 7.5 ms attempts were
-inconclusive (exit 77). The [fixture protocol](../qnx-ipc-fixture.md)
+inconclusive (exit 77). The [fixture protocol](../validation/qnx-ipc-fixture.md)
 defines the wait-state observations and per-attempt cleanup gates. The
 longer-budget result does not establish default-budget behavior.
 
