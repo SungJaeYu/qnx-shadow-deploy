@@ -41,8 +41,9 @@ The workbench replays a physical
 Raspberry Pi 4B run over QNX native IPC with synthetic input at a 200 ms
 period and a 10 ms decision deadline. The candidate takes output authority
 at sequence 21, and the baseline supplies the current result at sequence 41
-after the candidate disconnects. The board's independent authority receiver
-recorded 100/100 on-time receipts. [Run identity, replay files and receipt
+after the candidate disconnects. The [demo at 2:08](https://www.youtube.com/watch?v=FLvYFK48N_U&t=128s)
+shows the Pi receiver recorded sample 41 **0.196 ms after acquisition**.
+The receiver recorded 100/100 on-time receipts across the run. [Run identity, replay files and receipt
 verification](evidence/pi4-rollback-demo/README.md)
 
 ## Recorded same-broker lifecycle
@@ -90,17 +91,15 @@ Observed guest latencies describe these runs.
 | [#5](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/5) Repeatability | The [physical campaign](#physical-qnx-qualification-example) completed the five-condition workload matrix. All six earlier direct-file QEMU trials missed strict cadence despite 90/90 selected outputs. A separate default-budget cancellation run recorded 640/640 selected outputs, zero decision misses, and 68 skipped slots. [Cancellation campaign](evidence/qnx-qualification-follow-up.md#same-broker-cancellation-and-retry) · [Guest trial results](evidence/qnx-preboard-campaign-2026-11-26.md#follow-up-on-the-loaded-crash-driver) | Requalify for other images, revisions, and workloads. |
 | [#10](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/10) Supported build host | On a GCP x86-64 Ubuntu 24.04.5 Server image with the full Desktop package, QSC 2.0.4 installed a fresh Conservative baseline. All 260 package versions matched, and the build produced 21 ELF executables. The file verifier exited 4 on a header shared by two packages. Its contents matched both manifests. [Build and QEMU validation](evidence/qnx-gcp-host-2026-11-30.md) · [Earlier Mac audit](evidence/qnx-release-audit-2026-11-23/README.md) | Closed for this host configuration. |
 
-For [#6](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/6),
-the [single-broker lifecycle driver](../tools/lifecycle_checks.sh) supplies a
-repeatable rollback and retry sequence shown in the
-[recorded guest recap](#recorded-same-broker-lifecycle). A physical-target
-recording can show target identity and the deployment lifecycle, with the
-same exported trace available for workbench replay. For
-[#8](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/8), attach each
-run to its platform, source revision, image/binary hashes and verdict.
-For [#13](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/13), the local
-walkthrough and reproduction command are available above. Final publication
-and submission depend on the intended release scope and its evidence.
+The [published hackathon demo](https://www.youtube.com/watch?v=FLvYFK48N_U)
+shows the Pi Workbench, the rejection of a reversed yaw-rate estimate on a
+recorded drive, and rollback during probation in a separate synthetic-input
+run. The [field comparison guide](field-comparison.md) gives the build and
+replay steps. For the earlier QNX guest rollback and retry on a single
+broker, use the [lifecycle driver](../tools/lifecycle_checks.sh) and its
+[recorded results](#recorded-same-broker-lifecycle). The
+[validation tracker](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/8)
+lists the conditions and remaining work for each target.
 
 ## Isolation design and workload recipe
 

@@ -6,7 +6,7 @@ An estimator can pass simulation and still misread a vehicle's motion in the fie
 
 On QNX 8, the broker sends each sample to both worker processes with `MsgSend()`. Each worker receives it with `MsgReceive()` and returns its estimate with `MsgReply()`. Before sending, the broker sets a kernel timeout with `TimerTimeout()` to bound the wait for each exchange. In observation mode the existing estimator keeps supplying the output. In deployment mode the broker can switch to a qualified candidate at a sample boundary. [Broker implementation](src/process.cpp#L169-L172) · [Worker implementation](src/application_worker.cpp#L65-L91)
 
-On a physical Raspberry Pi 4B, the candidate took over at sample 21 and disconnected at sample 41 during its trial period. The original estimator had already processed sample 41, so the broker could select its result in the same cycle. An independent receiver on the Pi verified **100/100 on-time outputs** with synthetic input, a 200 ms sample period and a 10 ms decision deadline. [Replay and verify the recording](docs/evidence/pi4-rollback-demo/README.md)
+On a physical Raspberry Pi 4B, the candidate took over at sample 21 and disconnected at sample 41 during its trial period. The original estimator had already processed that sample. The Pi’s independent receiver recorded its standby result **0.196 ms after sample 41 was acquired**. All 100 outputs arrived before their deadlines in this synthetic-input run (200 ms period, 10 ms decision deadline). [Replay and verify the recording](docs/evidence/pi4-rollback-demo/README.md)
 
 [Verification records, reproduction, and release gates](docs/evaluator.md)
 
@@ -46,7 +46,7 @@ On the physical Pi replay, sample 20 had a measured yaw rate of +0.340402 rad/s.
 
 ### Adapt the comparison to your inputs
 
-For a single measured quantity, start with the [copyable scalar replay project](docs/application-contracts.md#compare-a-recording-with-two-application-builds). The [independent developer trial](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/49) has a 30-minute target after SDK and QEMU setup. Measured onboarding time is pending.
+For a single measured quantity, start with the [copyable scalar replay project](docs/application-contracts.md#compare-a-recording-with-two-application-builds). For an estimator with learned weights, the [model-backed motion example](docs/guides/model-backed-motion.md#prestarted-qnx-staging) shows a stock model qualifying in a QNX x86-64 guest and a replacement with a deliberate +3 m/s bias being rejected during replay.
 
 Use a settings file for scalar measurements such as temperature, or link a C or C++ adapter for structured messages such as a digital interlock. Both paths use the broker's replay, qualification, authority and rollback. [Application integration guide and runnable examples](docs/application-contracts.md)
 
@@ -63,6 +63,8 @@ timing and load requirements.
 - [Application qualification recipes](docs/qualification.md) and [case results](docs/evidence/application-qualification-2026-11-29.md) for host, QEMU, and physical Pi runs.
 - **Host.** The local workbench runs the compiled broker and separate worker processes over POSIX pipes. The recorded crash-and-retry run selected all 90 outputs and skipped one nominal slot. [Host lifecycle record](docs/evidence/live-lifecycle-2026-11-26.md#host-functional-observation)
 - **QNX x86-64 in QEMU.** Native IPC validation passed the policy and staging checks, live deployment, and all 11 functional scenarios. The 11 scenarios used a 100 ms period and a 75 ms decision budget. At the default 20 ms period, 10 ms budget, and 7.5 ms IPC cutoff, five scenarios stopped early on deadline failures. [Original verification record](docs/validation/verification.md#native-qnx-execution-2026-11-23)
+
+- **QNX timer behavior.** In a separate x86-64 QNX/QEMU comparison, the recorded-input producer requested a 50 µs thread-local timer tolerance for its final acquisition wait. With the same input and deadlines, the ordinary wait produced 9/12 expected outcomes and the revised wait produced 12/12. The independent receiver recorded 720/720 on-time incumbent outputs in the revised runs. [Matched runs and timing conditions](docs/evidence/strict-replay-timing.md#production-source-wait)
 
 ![ShadowDeploy workbench during a host run](docs/workbench.jpg)
 
