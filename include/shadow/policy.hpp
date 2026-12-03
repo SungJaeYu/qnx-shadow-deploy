@@ -32,10 +32,13 @@ struct NumericField {
     }
     double read(const Payload&) const;
 };
+constexpr std::size_t max_release_rules = 16;
+enum class RuleAction { record_only, hold_promotion, reject_candidate };
 struct ReleaseRule {
     std::string name, unit;
     NumericField actual, reference;
-    bool reference_is_input = true, hold = false;
+    bool reference_is_input = true;
+    RuleAction action = RuleAction::reject_candidate;
     double limit = 0;
     unsigned window = 1, violations = 1;
 };
@@ -85,6 +88,8 @@ struct RuleEvidence {
 };
 struct Decision {
     std::optional<RuleEvidence> rule;
+    // Nonzero entries mark active record-only windows, indexed by contract rule.
+    std::array<std::uint8_t, max_release_rules> recorded_counts{};
     Phase phase = Phase::shadowing;
     Source source = Source::none;
     std::optional<ServiceEstimate> output;

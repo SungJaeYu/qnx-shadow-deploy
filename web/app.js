@@ -142,6 +142,8 @@ function accept(row, replay = false, board = null) {
     else {
       showAuthority(row.phase, row.authority_source ?? row.source);
       if (row.event) addEvent(row);
+      for (const rule of row.recorded_rules ?? [])
+        addEvent({sequence: row.sequence, event: "record_only", reason: rule.name});
     }
     requestDraw();
   } else if (row.type === "deployment") {

@@ -72,7 +72,12 @@ bool Supervisor::rules_allow(const ServiceSample& sample, const ServiceEstimate&
         const auto reference = rule.reference.read(rule.reference_is_input ? sample.payload : baseline.payload);
         const bool violation = !std::isfinite(actual) || !std::isfinite(reference) ||
                                std::abs(actual - reference) > rule.limit;
-        if (rule_history_[i].update(violation, rule) && (!fired || (fired->hold && !rule.hold))) {
+        if (!rule_history_[i].update(violation, rule)) continue;
+        if (rule.action == RuleAction::record_only) {
+            d.recorded_counts[i] = static_cast<std::uint8_t>(rule_history_[i].count);
+            continue;
+        }
+        if (!fired || (fired->action == RuleAction::hold_promotion && rule.action == RuleAction::reject_candidate)) {
             fired = &rule;
             d.rule = RuleEvidence{actual, reference, rule.limit, rule.window, rule_history_[i].count,
                                   rule.violations, rule.unit};
@@ -80,8 +85,9 @@ bool Supervisor::rules_allow(const ServiceSample& sample, const ServiceEstimate&
     }
     if (!fired) return true;
     eligible_ = false;
-    if (!fired->hold) phase_ = Phase::rejected;
-    d.event = fired->hold ? "promotion_held" : "candidate_rejected";
+    const bool held = fired->action == RuleAction::hold_promotion;
+    if (!held) phase_ = Phase::rejected;
+    d.event = held ? "promotion_held" : "candidate_rejected";
     d.reason = "validation." + fired->name;
     return false;
 }
@@ -138,6 +144,7 @@ const char* name(Source s) {
 }
 Supervisor::Supervisor(Contract c, bool candidate_started, bool durable) : rule_history_(c.release_rules.size()), contract_(c), durable_(durable),
     phase_(candidate_started ? Phase::shadowing : Phase::idle) {
+    if (c.release_rules.size() > max_release_rules) throw std::invalid_argument("too many validation rules");
     if (!c.deadline_ns || !c.period_ns || !c.qualification_samples || !c.probation_samples)
         throw std::invalid_argument("Contract timing and sample counts must be positive");
     if (c.application.id.empty()) {

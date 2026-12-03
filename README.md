@@ -54,6 +54,8 @@ On the physical Pi replay, sample 20 had a measured yaw rate of +0.340402 rad/s.
 
 For a single measured quantity, start with the [copyable scalar replay project](docs/application-contracts.md#compare-a-recording-with-two-application-builds). For an estimator with learned weights, the [model-backed motion example](docs/guides/model-backed-motion.md#prestarted-qnx-staging) shows a stock model qualifying in a QNX x86-64 guest and a replacement with a deliberate +3 m/s bias being rejected during replay.
 
+A validation rule can also flag a disagreement for review with `action: record_only` while qualification continues. Workbench reports show release eligibility and delivery evidence. Assess estimator accuracy with a separate reference.
+
 Use a settings file for scalar measurements such as temperature, or link a C or C++ adapter for structured messages such as a digital interlock. Both paths use the broker's replay, qualification, authority and rollback. [Application integration guide and runnable examples](docs/application-contracts.md)
 
 ## Run on QNX

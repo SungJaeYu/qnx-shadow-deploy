@@ -48,6 +48,11 @@ def compare(rows, receipts, *, receipts_available=True):
                       and isinstance(row.get("artifact"), str) and row["artifact"]), None)
         if label:
             failure["artifact"] = {"label": label, "generation": failure["generation"]}
+    annotations = {}
+    for sample in samples:
+        for rule in sample.get("recorded_rules", []):
+            entry = annotations.setdefault(rule["name"], {"first_sequence": sample["sequence"], "samples": 0})
+            entry["samples"] += 1
     result = {
         "schema": 1, "verdict": candidate if complete else "incomplete",
         "broker_verdict": candidate, "incumbent": incumbent, "backend": rows[0].get("backend"),
@@ -70,6 +75,7 @@ def compare(rows, receipts, *, receipts_available=True):
         "missing_outputs": (delivery["acquired_inputs_without_receipt"] if rows[0].get("run_until_stopped")
                             else delivery["requested_outputs_without_receipt"]) if receipts_available else None,
         "first_failure": failure,
+        "recorded_rules": annotations,
     }
     return result
 
@@ -314,6 +320,8 @@ def describe(report):
         f'Candidate observations {report["candidate_samples_observed"]}. '
         f'Eligible at {report["eligible_sequences"]}. Skipped nominal slots {report["skipped_nominal_slots"]}.',
     ]
+    for name, entry in report.get("recorded_rules", {}).items():
+        lines.append(f'Record-only rule {name}: active on {entry["samples"]} samples, first at {entry["first_sequence"]}.')
     if report.get("max_decision_latency_ms") is not None:
         lines.append(f'Maximum decision latency {report["max_decision_latency_ms"]:.3f} ms on the capture target.')
     if report.get("max_acquisition_to_receipt_ms") is not None:

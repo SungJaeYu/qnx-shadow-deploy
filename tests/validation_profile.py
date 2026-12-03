@@ -51,6 +51,8 @@ class ValidationProfile(unittest.TestCase):
         rule["compare"].update(actual="candidate.status", reference="baseline.status")
         rule["violation"].update(above=0, unit="code")
         self.assertIn("u8 0 baseline u8 0 0 1 1 hold_promotion code", self.compile())
+        rule["action"] = "record_only"
+        self.assertIn("record_only code", self.compile())
         rule["compare"]["reference"] = "input.latch"
         self.assertIn("u8 0 input u8 1", self.compile())
 

@@ -78,8 +78,9 @@ ReleaseRule release_rule(const std::string& name, const std::string& value) {
     if (rule.limit < 0) throw std::invalid_argument("negative error limit");
     rule.window = positive_integer(window, 64);
     rule.violations = positive_integer(count, rule.window);
-    if (action != "hold_promotion" && action != "reject_candidate") throw std::invalid_argument("unknown action");
-    rule.hold = action == "hold_promotion";
+    if (action == "hold_promotion") rule.action = RuleAction::hold_promotion;
+    else if (action == "record_only") rule.action = RuleAction::record_only;
+    else if (action != "reject_candidate") throw std::invalid_argument("unknown action");
     return rule;
 }
 
@@ -125,7 +126,7 @@ ServiceConfig read_service_config(const std::string& path) {
         if (!seen.insert(key).second) throw std::invalid_argument(location + "duplicate key " + key);
         try {
             if (key.rfind("validation.", 0) == 0) {
-                if (contract.release_rules.size() >= 16) throw std::invalid_argument("maximum 16 validation rules");
+                if (contract.release_rules.size() >= max_release_rules) throw std::invalid_argument("maximum 16 validation rules");
                 contract.release_rules.push_back(release_rule(key.substr(11), value));
             } else if (key == "period_ms") contract.period_ns = positive_integer(value, 1000) * 1000000ULL;
             else if (key == "deadline_ms") contract.deadline_ns = positive_integer(value, 999) * 1000000ULL;

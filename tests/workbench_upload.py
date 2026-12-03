@@ -96,7 +96,8 @@ def exercise_upload(server, tmp, request, session):
     assert "Sequence 27" in script("return document.querySelector('#decision-summary').textContent")
     assert "26 / 60" in script("return document.querySelector('#evidence-metrics').innerText")
     upload(evidence / "recorded-robot.json", "Comparison report loaded")
-    assert script("return document.querySelector('#comparison-verdict').textContent") == "eligible"
+    assert script("return document.querySelector('#comparison-verdict').textContent") == "Eligible under configured checks"
+    assert "Accuracy against independent ground truth" in script("return document.querySelector('#evidence-metrics').innerText")
     report = json.loads(archive.read_bytes())
     meta = {"type": "meta", "schema": 3, "application": "native-v1", "contract_id": report["contract"],
             "backend": "host-posix-pipes", "input_size": 21, "output_size": 21, "deadline_ms": 65,
@@ -114,7 +115,7 @@ def exercise_upload(server, tmp, request, session):
         generated = directory / "comparison.json"
         generated.write_text(result.stdout)
         upload(generated, "Comparison report loaded")
-        assert script("return document.querySelector('#comparison-verdict').textContent") == verdict
+        assert script("return document.querySelector('#comparison-verdict').textContent") == ("Eligible under configured checks" if verdict == "eligible" else verdict)
         first = report["first_failure"]
         if first:
             body = script("return document.querySelector('#decision-summary').textContent")
