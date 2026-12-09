@@ -36,7 +36,7 @@ Independent monotonic receipt timestamps and nominal slot bounds established
 on-time delivery for those sequences. The observed results apply to this
 image, revision, deterministic input, and these workloads. Worst-case timing,
 physical sensor integration, and recovery from a disconnected cable require
-separate qualification. [Public qualification result](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/5#issuecomment-7251293048) ·
+separate qualification. [Qualification result](evidence/pi4-physical-qualification-2026-11-29.md) ·
 [Pi 4B reproduction procedure](qnx-pi4-qualification.md)
 
 ## Recorded physical Pi 4B rollback

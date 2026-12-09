@@ -241,7 +241,7 @@ Capture the serial session on the Mac, for example with `script -q serial-origin
 - [x] Verify sample continuity across promotion and rollback; preserve default-budget missing outputs.
 - [ ] Measure decision and release timing under declared CPU/memory load with chosen priorities.
 - [x] Retain QEMU guest logs and check in the recorded English lifecycle recap.
-- [x] Retain original Pi 4B workload archives and verify authority receipts independently. [Published result](https://github.com/SungJaeYu/qnx-shadow-deploy/issues/5#issuecomment-7251293048)
+- [x] Retain original Pi 4B workload archives and verify authority receipts independently. [Published result](evidence/pi4-physical-qualification-2026-11-29.md)
 - [ ] Compare an exported Pi 4B trace with workbench replay.
 
 See the [pre-board campaign record](evidence/qnx-preboard-campaign-2026-11-26.md)
