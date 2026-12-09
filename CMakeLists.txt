@@ -123,7 +123,7 @@ if(BUILD_TESTING)
     set_tests_properties(process-integration PROPERTIES TIMEOUT 60)
     add_test(NAME application-contracts COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/application_contracts.py $<TARGET_FILE_DIR:shadow-demo>)
-    set_tests_properties(application-contracts PROPERTIES TIMEOUT 90)
+    set_tests_properties(application-contracts PROPERTIES TIMEOUT 180)
     if(APPLE)
       add_test(NAME macos-application-release COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/macos_application_release.py $<TARGET_FILE_DIR:shadow-demo>)

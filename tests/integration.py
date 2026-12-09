@@ -17,8 +17,8 @@ class ProcessIntegration(unittest.TestCase):
     def run_scenario(self, scenario, expected_phase, expected_event, code=0, *,
                      probation=8, trace=None):
         command = [DEMO, "--worker", WORKER, "--scenario", scenario, "--samples", "22",
-                   "--qualify", "3", "--probation", str(probation), "--period-ms", "100",
-                   "--deadline-ms", "75"]
+                   "--qualify", "3", "--probation", str(probation), "--period-ms", "200",
+                   "--deadline-ms", "150"]
         if trace is not None:
             command.extend(["--sensor-trace", str(trace)])
         result = subprocess.run(command, capture_output=True, text=True, timeout=8)

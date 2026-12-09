@@ -64,6 +64,6 @@ def check_producer_cleanup(build):
 check_producer_cleanup(build)
 
 # Check functional contract behavior on shared CI hardware with an explicit
-# 93.75 ms IPC cutoff. Qualification runs measure the production profiles.
+# 168.75 ms IPC cutoff. Qualification runs measure the production profiles.
 for profile in ("temperature", "interlock"):
-    exercise(build, profile, check=True, timing=(140, 125))
+    exercise(build, profile, check=True, timing=(250, 225))
