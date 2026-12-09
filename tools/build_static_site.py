@@ -35,6 +35,7 @@ def build(out):
     if code != 1 or report["verdict"] != "rejected" or report["receiver_status"] != "pass":
         raise SystemExit("pressure evidence no longer verifies as a rejection with on-time delivery")
     (recordings / "pi4-pressure-rejection.json").write_text(report_text)
+    shutil.copyfile(PRESSURE / "telemetry.jsonl", recordings / "pi4-pressure-telemetry.jsonl")
 
     code, receipt_text = tool("tools/verify_output_receipts.py", ROLLBACK / "broker.jsonl",
                               ROLLBACK / "authority-receipts.txt")
@@ -48,7 +49,8 @@ def build(out):
             "id": "rejection",
             "label": "Candidate rejected during validation",
             "title": "A pressure filter fails a validation rule",
-            "file": "recordings/pi4-pressure-rejection.json",
+            "file": "recordings/pi4-pressure-telemetry.jsonl",
+            "report": "recordings/pi4-pressure-rejection.json",
             "conditions": [
                 "Raspberry Pi 4B, QNX SDP 8.0.6, QNX native message passing",
                 f"{report['requested_outputs']} recorded samples, "

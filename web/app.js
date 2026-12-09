@@ -59,6 +59,7 @@ function reset() {
   $("events").replaceChildren(); $("error").hidden = true; $("empty").hidden = false;
   $("reference-label").textContent = "Reference";
   $("chart").setAttribute("aria-label", "Position in meters over time");
+  $("plot-title").textContent = "Position stream";
   $("backend").textContent = "Waiting for run metadata";
   $("phase").textContent = "Starting"; $("phase").className = "phase";
   $("owner").textContent = "—"; $("outputs").textContent = "0"; $("missing").textContent = "0";
@@ -115,7 +116,11 @@ function accept(row, replay = false, board = null) {
       [row.contract_id, row.quantity, row.unit].every(identifier);
     if ((!scalar && ![1, 2].includes(row.schema)) ||
         !["host-posix-pipes", "qnx-native-ipc"].includes(row.backend)) throw new Error("Unsupported recording schema or backend");
-    if (scalar) $("chart").setAttribute("aria-label", `${pretty(row.quantity)} in ${row.unit} over time`);
+    if (scalar) {
+      $("chart").setAttribute("aria-label", `${pretty(row.quantity)} in ${row.unit} over time`);
+      const quantity = pretty(row.quantity);
+      $("plot-title").textContent = `${quantity.charAt(0).toUpperCase()}${quantity.slice(1)} stream`;
+    }
     $("backend").textContent = `${board ? board.source : replay ? "Recorded" : "Live"} ${row.backend === "qnx-native-ipc" ? "QNX native IPC" : "host POSIX process run"} · baseline PID ${row.baseline_pid} · ${row.candidate_pid > 0 ? `candidate PID ${row.candidate_pid}` : "candidate not attached"}`;
     const sourceLabel = inputSourceLabel(row);
     if (sourceLabel) {
@@ -345,6 +350,15 @@ async function openCase(item) {
     const response = await fetch(item.file, {cache: "no-store"});
     if (!response.ok) throw new Error(`Recording unavailable (${response.status}).`);
     loadContents(await response.text());
+    if (item.report) {
+      // Show the verified report above the broker telemetry of the same run.
+      const reportResponse = await fetch(item.report, {cache: "no-store"});
+      if (!reportResponse.ok) throw new Error(`Report unavailable (${reportResponse.status}).`);
+      showComparisonReport(await reportResponse.json());
+      $("demo-workspace").hidden = false;
+      $("connection").textContent = "Recorded run and report loaded";
+      requestDraw();
+    }
     history.replaceState(null, "", `?case=${encodeURIComponent(item.id)}`);
   } catch (error) { failure(error.message); $("connection").textContent = "Invalid recording"; }
 }

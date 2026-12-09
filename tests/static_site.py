@@ -23,6 +23,8 @@ class StaticSite(unittest.TestCase):
             self.assertEqual([item["id"] for item in catalog], ["rejection", "rollback"])
             for item in catalog:
                 self.assertTrue((out / item["file"]).is_file(), item["file"])
+                if "report" in item:
+                    self.assertTrue((out / item["report"]).is_file(), item["report"])
             self.assertIn("12/12 incumbent outputs on time", catalog[0]["receiver"])
             self.assertIn("100/100 outputs received", catalog[1]["receiver"])
 
