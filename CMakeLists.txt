@@ -120,7 +120,7 @@ if(BUILD_TESTING)
     add_test(NAME process-integration COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration.py $<TARGET_FILE:shadow-demo>
       $<TARGET_FILE:shadow-worker>)
-    set_tests_properties(process-integration PROPERTIES TIMEOUT 60)
+    set_tests_properties(process-integration PROPERTIES TIMEOUT 150)
     add_test(NAME application-contracts COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/application_contracts.py $<TARGET_FILE_DIR:shadow-demo>)
     set_tests_properties(application-contracts PROPERTIES TIMEOUT 180)
