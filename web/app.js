@@ -15,6 +15,7 @@ const descriptions = {
 };
 let records = [], samples = [], running = false, count = 0, missing = 0;
 let redrawPending = false, watchingBoard = false, deliveryFailureShown = false;
+let chartBand = null, chartMarkers = {};
 const pretty = value => String(value || "").replaceAll("_", " ");
 function requestDraw() {
   if (!redrawPending) { redrawPending = true; requestAnimationFrame(() => { redrawPending = false; draw(); }); }
@@ -263,7 +264,9 @@ function draw() {
   const w = box.width, h = box.height, left = 50, top = 24, right = w - 20, bottom = h - 35;
   const shown = samples.slice(-240);
   const scalar = scalarRecording();
-  const values = scalar ? shown.flatMap(row => [row.input, candidateValue(row), selectedValue(row)]).filter(Number.isFinite) : [];
+  const band = scalar && Number.isFinite(chartBand?.limit) ? chartBand.limit : null;
+  const values = scalar ? shown.flatMap(row => [row.input, candidateValue(row), selectedValue(row),
+    ...(band === null ? [] : [row.input - band, row.input + band])]).filter(Number.isFinite) : [];
   let lo = scalar ? Math.min(...values, ...(values.length ? [] : [0])) :
     shown.length ? Math.min(...shown.map(r => r.truth ?? r.input)) - 0.4 : 9.5;
   let hi = scalar ? Math.max(...values, ...(values.length ? [] : [1])) :
@@ -291,11 +294,28 @@ function draw() {
     }
     ctx.stroke(); ctx.setLineDash([]);
   }
+  if (band !== null) {
+    // Allowed tracking error around the input, as configured by the validation rule.
+    const rows = shown.filter(row => Number.isFinite(row.input));
+    if (rows.length > 1) {
+      ctx.fillStyle = "rgba(145, 161, 173, .16)"; ctx.beginPath();
+      rows.forEach((row, i) => i ? ctx.lineTo(x(row.time_s), y(row.input + band)) : ctx.moveTo(x(row.time_s), y(row.input + band)));
+      for (const row of [...rows].reverse()) ctx.lineTo(x(row.time_s), y(row.input - band));
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = "#526b7e"; ctx.fillText(chartBand.label, left + 8, bottom - 8);
+    }
+  }
   line(r => r.truth ?? r.input, "#91a1ad", 1.5, []);
   line(candidateValue, "#b96913", 2, [5, 4]);
   line(selectedValue, "#176b89", 2.5, []);
   for (const row of shown.filter(r => r.event || r.output_delivery_error)) {
     const px = x(row.time_s); ctx.strokeStyle = "#a8bdca"; ctx.setLineDash([2, 4]); ctx.beginPath(); ctx.moveTo(px, top); ctx.lineTo(px, bottom); ctx.stroke(); ctx.setLineDash([]);
+    const label = chartMarkers[row.sequence];
+    if (label) {
+      ctx.font = "bold 12px Arial"; ctx.fillStyle = "#173348";
+      const width = ctx.measureText(label).width, lx = px + 6 + width > right ? px - 6 - width : px + 6;
+      ctx.fillText(label, lx, top + 12); ctx.font = "11px Arial";
+    }
   }
 }
 $("scenario").addEventListener("change", () => { $("description").textContent = descriptions[$("scenario").value]; });
@@ -326,20 +346,59 @@ function loadContents(text) {
   for (const row of rows) accept(row, true);
   $("connection").textContent = "Recorded run loaded"; $("download").disabled = false;
 }
+// A static build lists recorded target runs that open without a local server.
+let caseRequest = 0;
+function clearCase() {
+  // Evidence shown for a listed case must never remain beside another recording.
+  ++caseRequest;
+  chartBand = null; chartMarkers = {};
+  $("case-summary").hidden = true; $("case-detail").replaceChildren();
+  document.querySelector(".workspace").classList.remove("case-mode");
+  for (const button of document.querySelectorAll("#cases button")) button.setAttribute("aria-pressed", "false");
+  $("delivery-note").textContent = "Measured by the broker. Delivery to an external receiver is not measured in this view.";
+  if (location.search) history.replaceState(null, "", location.pathname);
+}
 $("recording").addEventListener("change", async event => {
   const file = event.target.files[0]; if (!file || running || watchingBoard) return;
+  if (document.body.dataset.staticCatalog) clearCase();
   reset(); event.target.value = ""; $("board-status").hidden = true;
   try {
     if (file.size > 10 * 1024 * 1024) throw new Error("Recordings must be smaller than 10 MB.");
     loadContents(await file.text());
   } catch (error) { failure(error.message); $("connection").textContent = "Invalid recording"; }
 });
-// A static build lists recorded target runs that open without a local server.
+async function fetchText(url) {
+  const response = await fetch(url, {cache: "no-store"});
+  if (!response.ok) throw new Error(`Recording unavailable (${response.status}).`);
+  return response.text();
+}
+function showCaseSummary(item) {
+  $("case-kicker").textContent = item.kicker;
+  $("case-headline").textContent = item.headline;
+  $("case-text").textContent = item.summary;
+  $("case-facts").replaceChildren();
+  for (const [label, value] of item.facts) {
+    const pair = document.createElement("div"), term = document.createElement("dt"), data = document.createElement("dd");
+    term.textContent = label; data.textContent = value; pair.append(term, data); $("case-facts").append(pair);
+  }
+  $("case-summary").hidden = false;
+}
 async function openCase(item) {
   if (running || watchingBoard) return;
-  reset(); $("board-status").hidden = true;
+  clearCase();
+  const request = caseRequest;
   for (const button of document.querySelectorAll("#cases button")) button.setAttribute("aria-pressed", String(button.dataset.id === item.id));
-  $("case-detail").replaceChildren();
+  $("connection").textContent = "Loading recording";
+  let recording, report;
+  try {
+    [recording, report] = await Promise.all([fetchText(item.file), item.report ? fetchText(item.report) : null]);
+  } catch (error) {
+    if (request === caseRequest) { failure(error.message); $("connection").textContent = "Recording unavailable"; }
+    return;
+  }
+  // A later selection or an opened file supersedes this response.
+  if (request !== caseRequest) return;
+  reset(); $("board-status").hidden = true;
   const heading = document.createElement("h3"); heading.textContent = item.title;
   const conditions = document.createElement("ul");
   for (const text of item.conditions) { const li = document.createElement("li"); li.textContent = text; conditions.append(li); }
@@ -347,18 +406,19 @@ async function openCase(item) {
   const source = document.createElement("a"); source.href = item.source; source.textContent = "Original capture and verification";
   $("case-detail").append(heading, conditions, receiver, source);
   try {
-    const response = await fetch(item.file, {cache: "no-store"});
-    if (!response.ok) throw new Error(`Recording unavailable (${response.status}).`);
-    loadContents(await response.text());
-    if (item.report) {
-      // Show the verified report above the broker telemetry of the same run.
-      const reportResponse = await fetch(item.report, {cache: "no-store"});
-      if (!reportResponse.ok) throw new Error(`Report unavailable (${reportResponse.status}).`);
-      showComparisonReport(await reportResponse.json());
+    chartBand = item.band ?? null;
+    chartMarkers = item.markers ?? {};
+    loadContents(recording);
+    if (item.inputLabel) $("reference-label").textContent = item.inputLabel;
+    if (report) {
+      showComparisonReport(JSON.parse(report));
       $("demo-workspace").hidden = false;
       $("connection").textContent = "Recorded run and report loaded";
-      requestDraw();
     }
+    showCaseSummary(item);
+    document.querySelector(".workspace").classList.add("case-mode");
+    $("delivery-note").textContent = "Measured by the broker. Independent receiver verification is shown in the case summary above.";
+    requestDraw();
     history.replaceState(null, "", `?case=${encodeURIComponent(item.id)}`);
   } catch (error) { failure(error.message); $("connection").textContent = "Invalid recording"; }
 }

@@ -77,8 +77,8 @@ function showComparisonReport(r) {
     ["Acquired / planned", `${available(r.acquired_inputs)} / ${available(r.requested_outputs)}`],
     ["Candidate observations", r.candidate_samples_observed], ["Decision deadline", `${r.decision_deadline_ms} ms`],
     ["Eligible at sequence", r.eligible_sequences.join(", ") || "—"],
-    ["Maximum decision latency", r.max_decision_latency_ms == null ? null : `${displayReading(r.max_decision_latency_ms)} ms`],
-    ["Maximum acquisition to receipt", r.max_acquisition_to_receipt_ms == null ? null : `${displayReading(r.max_acquisition_to_receipt_ms)} ms`]
+    ["Maximum decision latency", r.max_decision_latency_ms == null ? null : `${r.max_decision_latency_ms.toFixed(2)} ms`],
+    ["Maximum acquisition to receipt", r.max_acquisition_to_receipt_ms == null ? null : `${r.max_acquisition_to_receipt_ms.toFixed(2)} ms`]
   ]);
   const notes = Object.entries(r.recorded_rules ?? {}).map(([name, entry]) =>
     `Record-only rule ${name}: active on ${entry.samples} samples, first at #${entry.first_sequence}.`);

@@ -682,3 +682,70 @@ li small {
   background:none;
   font-size:13px;
 }
+
+/* Static case view: summary, chart, then detailed evidence. */
+.workspace.case-mode {
+  display:flex;
+  flex-direction:column;
+}
+
+.workspace.case-mode #error { order:0; }
+.workspace.case-mode #case-summary { order:1; }
+.workspace.case-mode #demo-workspace { order:2; }
+.workspace.case-mode #comparison-result {
+  order:3;
+  margin-top:32px;
+  padding-top:28px;
+  border-top:1px solid var(--line);
+}
+
+.case-summary {
+  margin-bottom:30px;
+}
+
+.case-summary .kicker {
+  margin:0 0 6px;
+  font-size:12px;
+  font-weight:650;
+  letter-spacing:.4px;
+  text-transform:uppercase;
+  color:var(--muted);
+}
+
+.case-summary h2 {
+  font-size:26px;
+  letter-spacing:-.5px;
+}
+
+#case-text {
+  max-width:760px;
+  font-size:15px;
+  line-height:1.6;
+  margin:10px 0 0;
+}
+
+.case-facts {
+  display:grid;
+  grid-template-columns:repeat(4, minmax(0, 1fr));
+  gap:10px;
+  margin:20px 0 0;
+}
+
+.case-facts div {
+  display:block;
+  margin:0;
+  padding:14px 16px;
+  background:#fff;
+  border-radius:6px;
+  border-top:3px solid var(--blue);
+}
+
+.case-facts dd {
+  margin-top:6px;
+  font-size:16px;
+  font-weight:650;
+}
+
+@media (max-width:900px) {
+  .case-facts { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+}

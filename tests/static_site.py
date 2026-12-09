@@ -20,13 +20,17 @@ class StaticSite(unittest.TestCase):
             self.assertNotIn('src="/', html)
             self.assertNotIn('href="/', html)
             catalog = json.loads((out / "recordings/catalog.json").read_text())
-            self.assertEqual([item["id"] for item in catalog], ["rejection", "rollback"])
+            self.assertEqual([item["id"] for item in catalog], ["rejection", "record-only", "rollback"])
             for item in catalog:
                 self.assertTrue((out / item["file"]).is_file(), item["file"])
                 if "report" in item:
                     self.assertTrue((out / item["report"]).is_file(), item["report"])
-            self.assertIn("12/12 incumbent outputs on time", catalog[0]["receiver"])
-            self.assertIn("100/100 outputs received", catalog[1]["receiver"])
+            self.assertIn("12/12 baseline outputs on time", catalog[0]["receiver"])
+            self.assertIn(["Candidate decision", "Rejected at #7"], catalog[0]["facts"])
+            self.assertIn(["Candidate decision", "Eligible at #8"], catalog[1]["facts"])
+            self.assertEqual(catalog[0]["band"]["limit"], 0.5)
+            self.assertIn("100/100 outputs received", catalog[2]["receiver"])
+            self.assertEqual(set(catalog[2]["markers"]), {"21", "41"})
 
     def test_existing_output_directory_is_refused(self):
         with tempfile.TemporaryDirectory() as temp:
