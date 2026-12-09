@@ -367,5 +367,6 @@ async function startStaticSite(catalogUrl) {
     openCase(items.find(item => item.id === wanted) ?? items[0]);
   } catch (error) { failure(error.message); }
 }
-if (document.body.dataset.staticCatalog) startStaticSite(document.body.dataset.staticCatalog);
+const staticCatalog = document.body?.dataset?.staticCatalog;
+if (staticCatalog) startStaticSite(staticCatalog);
 new ResizeObserver(requestDraw).observe($("chart"));
