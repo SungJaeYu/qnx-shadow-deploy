@@ -239,10 +239,11 @@ Capture the serial session on the Mac, for example with `script -q serial-origin
 - [x] Observe all 12 cases at the 7.5 ms cutoff via direct procfs observation on x86-64 QEMU. The external observer was inconclusive. [Fixture evidence](validation/qnx-ipc-fixture.md#observer-comparison-on-qnx-x86-64)
 - [ ] Observe the gated SEND/REPLY matrix on the physical target.
 - [x] Verify sample continuity across promotion and rollback; preserve default-budget missing outputs.
-- [ ] Measure decision and release timing under declared CPU/memory load with chosen priorities.
+- [x] Measure decision and receipt timing on the Pi 4B under declared CPU, memory and telemetry-reader load. The CPU load used two RR priority-5 loops. The broker and workers set no explicit priority, and their scheduling metadata was not fully recorded. [Physical result](evidence/pi4-physical-qualification-2026-11-29.md)
+- [ ] Repeat the load matrix with explicitly configured broker and worker priorities.
 - [x] Retain QEMU guest logs and check in the recorded English lifecycle recap.
 - [x] Retain original Pi 4B workload archives and verify authority receipts independently. [Published result](evidence/pi4-physical-qualification-2026-11-29.md)
-- [ ] Compare an exported Pi 4B trace with workbench replay.
+- [x] Open an exported Pi 4B rollback trace in the workbench and match every broker record against an independent receiver. [Rollback recording](evidence/pi4-rollback-demo/README.md)
 
 See the [pre-board campaign record](evidence/qnx-preboard-campaign-2026-11-26.md)
 for fresh runs, source and image hashes, and timing limits.
@@ -254,7 +255,7 @@ for fresh runs, source and image hashes, and timing limits.
 | `ChannelCreate`, `ConnectAttach`, `MsgSend`, `MsgReceive`, `MsgReply` | Broker-to-worker request/reply with matching input sequence and a single output owner | Native functional scenarios, connection snapshots and repeated deployment passed |
 | `TimerTimeout` with monotonic absolute SEND/REPLY limits | Bound IPC blocking when a worker stalls or fails to reply | Gated SEND and REPLY timeouts observed in QEMU at 7.5 ms and 112.5 ms. The physical-target fixture remains open. |
 | Separate process address spaces and `posix_spawn` | Keep candidate filter state separate; terminate/reap an owned failed candidate | Host and QNX lifecycle checks passed; no owned child remained after exit |
-| Message priority inheritance and real-time thread scheduling | Intended basis for chosen broker/worker priorities under load | No explicit priority configuration or target evidence yet |
+| Message priority inheritance and real-time thread scheduling | Intended basis for chosen broker/worker priorities under load | The Pi 4B load matrix ran with priority-5 load while the broker and workers set no explicit priority. Explicit priority configuration and priority-inheritance behavior are not yet verified. |
 
 The current implementation does not use a resource manager, health-monitoring pulses, HAM, adaptive partitioning or QNX Hypervisor. Those are not claimed as implemented features. Process separation is not CPU isolation; timeout return can still be delayed by scheduling and timer granularity. QNX priorities, active-path separation and controlled-load measurements remain necessary before making a timing guarantee.
 
