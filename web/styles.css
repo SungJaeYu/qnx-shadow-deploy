@@ -627,3 +627,58 @@ li small {
 #rule-source { color:var(--muted); font-size:13px; }
 #comparison-verdict[data-state="eligible"] { color:#145b43; background:#dff2e9; }
 #comparison-verdict[data-state="rejected"] { color:#863508; background:#ffead4; }
+
+.cases {
+  margin-bottom:24px;
+}
+
+.cases h2 {
+  font-size:14px;
+}
+
+.cases .hint {
+  min-height:0;
+  margin:8px 0 14px;
+}
+
+#cases {
+  display:grid;
+  gap:8px;
+}
+
+#cases button {
+  text-align:left;
+}
+
+#cases button[aria-pressed="true"] {
+  border-color:var(--blue);
+  background:#e3f0f6;
+  font-weight:650;
+}
+
+#case-detail {
+  font-size:13px;
+  line-height:1.55;
+  margin-top:16px;
+}
+
+#case-detail ul {
+  padding-left:18px;
+  margin:8px 0;
+  color:var(--muted);
+}
+
+#case-detail .receiver {
+  color:var(--green);
+  font-weight:650;
+  margin:8px 0;
+}
+
+#case-detail li {
+  display:list-item;
+  padding:0;
+  margin:0 0 4px;
+  border:0;
+  background:none;
+  font-size:13px;
+}

@@ -4,6 +4,8 @@ QNX ShadowDeploy helps embedded teams evaluate a software update on a running de
 
 **[Watch the 2:33 QNX demo](https://youtu.be/FLvYFK48N_U)** · [Inspect a rejected update at 1:38](https://youtu.be/FLvYFK48N_U?t=98) · [See the standby deliver the same sample at 2:08](https://youtu.be/FLvYFK48N_U?t=128)
 
+**[Open two recorded Raspberry Pi 4B runs in your browser](https://sungjaeyu.github.io/qnx-shadow-deploy/)**, no installation needed: a candidate rejected during validation, and a candidate that fails after taking over. Each shows its run conditions and the independent receiver result.
+
 ## Run the host demo
 
 Run this example on Linux or macOS with CMake 3.20+, C11 and C++17 compilers, and Python 3.9+. It uses local worker processes and bundled inputs. If you already have the repository, start at its root. Otherwise, clone it first:

@@ -301,29 +301,71 @@ $("download").addEventListener("click", () => {
   const blob = new Blob([records.map(row => JSON.stringify(row)).join("\n") + "\n"], {type: "application/x-ndjson"});
   const url = URL.createObjectURL(blob), link = document.createElement("a"); link.href = url; link.download = `shadow-deploy-${records[0]?.scenario || "run"}.jsonl`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
+function loadContents(text) {
+  const contents = text.trim();
+  let report;
+  try { report = JSON.parse(contents); } catch { /* JSONL recordings contain multiple objects. */ }
+  if (report?.type === "comparison_report") {
+    showComparisonReport(report);
+    $("connection").textContent = "Comparison report loaded";
+    return;
+  }
+  const rows = contents.split("\n").map(line => JSON.parse(line));
+  if (rows[0]?.type === "meta" && rows[0].application === "native-v1") {
+    showNativeRecording(rows);
+    records = rows;
+    $("connection").textContent = "Native recording loaded"; $("download").disabled = false;
+    return;
+  }
+  if (rows[0]?.type !== "meta" || rows[rows.length - 1]?.type !== "summary") throw new Error("Recording requires metadata and a final summary.");
+  for (const row of rows) accept(row, true);
+  $("connection").textContent = "Recorded run loaded"; $("download").disabled = false;
+}
 $("recording").addEventListener("change", async event => {
   const file = event.target.files[0]; if (!file || running || watchingBoard) return;
   reset(); event.target.value = ""; $("board-status").hidden = true;
   try {
     if (file.size > 10 * 1024 * 1024) throw new Error("Recordings must be smaller than 10 MB.");
-    const contents = (await file.text()).trim();
-    let report;
-    try { report = JSON.parse(contents); } catch { /* JSONL recordings contain multiple objects. */ }
-    if (report?.type === "comparison_report") {
-      showComparisonReport(report);
-      $("connection").textContent = "Comparison report loaded";
-      return;
-    }
-    const rows = contents.split("\n").map(line => JSON.parse(line));
-    if (rows[0]?.type === "meta" && rows[0].application === "native-v1") {
-      showNativeRecording(rows);
-      records = rows;
-      $("connection").textContent = "Native recording loaded"; $("download").disabled = false;
-      return;
-    }
-    if (rows[0]?.type !== "meta" || rows[rows.length - 1]?.type !== "summary") throw new Error("Recording requires metadata and a final summary.");
-    for (const row of rows) accept(row, true);
-    $("connection").textContent = "Recorded run loaded"; $("download").disabled = false;
+    loadContents(await file.text());
   } catch (error) { failure(error.message); $("connection").textContent = "Invalid recording"; }
 });
+// A static build lists recorded target runs that open without a local server.
+async function openCase(item) {
+  if (running || watchingBoard) return;
+  reset(); $("board-status").hidden = true;
+  for (const button of document.querySelectorAll("#cases button")) button.setAttribute("aria-pressed", String(button.dataset.id === item.id));
+  $("case-detail").replaceChildren();
+  const heading = document.createElement("h3"); heading.textContent = item.title;
+  const conditions = document.createElement("ul");
+  for (const text of item.conditions) { const li = document.createElement("li"); li.textContent = text; conditions.append(li); }
+  const receiver = document.createElement("p"); receiver.className = "receiver"; receiver.textContent = item.receiver;
+  const source = document.createElement("a"); source.href = item.source; source.textContent = "Original capture and verification";
+  $("case-detail").append(heading, conditions, receiver, source);
+  try {
+    const response = await fetch(item.file, {cache: "no-store"});
+    if (!response.ok) throw new Error(`Recording unavailable (${response.status}).`);
+    loadContents(await response.text());
+    history.replaceState(null, "", `?case=${encodeURIComponent(item.id)}`);
+  } catch (error) { failure(error.message); $("connection").textContent = "Invalid recording"; }
+}
+async function startStaticSite(catalogUrl) {
+  for (const id of ["run", "scenario", "description", "watch-board"]) $(id).hidden = true;
+  document.querySelector('label[for="scenario"]').hidden = true;
+  $("cases-panel").hidden = false;
+  $("connection").textContent = "Recorded QNX runs";
+  document.querySelector(".footnote").textContent = "Replays of recorded QNX target runs. The broker view reports its own telemetry; the independent receiver result for each run is shown beside the case list.";
+  try {
+    const response = await fetch(catalogUrl, {cache: "no-store"});
+    if (!response.ok) throw new Error("Recording catalog unavailable.");
+    const items = await response.json();
+    for (const item of items) {
+      const button = document.createElement("button"); button.type = "button"; button.dataset.id = item.id;
+      button.textContent = item.label; button.addEventListener("click", () => openCase(item));
+      $("cases").append(button);
+    }
+    const wanted = new URLSearchParams(location.search).get("case");
+    openCase(items.find(item => item.id === wanted) ?? items[0]);
+  } catch (error) { failure(error.message); }
+}
+if (document.body.dataset.staticCatalog) startStaticSite(document.body.dataset.staticCatalog);
 new ResizeObserver(requestDraw).observe($("chart"));
