@@ -101,7 +101,7 @@ def build(out):
     require(promoted and rolled_back, "rollback events")
     shutil.copyfile(ROLLBACK / "broker.jsonl", recordings / "rollback.jsonl")
 
-    band = {"limit": limit, "label": f"Shaded: input ±{limit:g} {unit}, the allowed tracking error"}
+    threshold = f"Tracking threshold: input ±{limit:g} {unit}"
     sequence = failure["sequence"]
     error = abs(rule["observed"] - rule["measured"])
     catalog = [
@@ -127,7 +127,7 @@ def build(out):
             ],
             "file": "recordings/pressure-rejected.jsonl",
             "report": "recordings/pressure-rejected.json",
-            "band": band,
+            "band": {"limit": limit, "label": f"{threshold} · reject after {rule['required']} violations"},
             "inputLabel": "Synthetic input",
             "markers": {str(sequence): f"#{sequence} Rejected: {error:.2f} {unit} off, violation {rule['count']}"},
             "conditions": pressure_conditions(stock, "Policy: examples/scalar_replay/validation.yaml, unchanged"),
@@ -158,7 +158,7 @@ def build(out):
             ],
             "file": "recordings/pressure-record-only.jsonl",
             "report": "recordings/pressure-record-only.json",
-            "band": band,
+            "band": {"limit": limit, "label": f"{threshold} · record only"},
             "inputLabel": "Synthetic input",
             "markers": {str(eligible): f"#{eligible} Eligible: differences recorded"},
             "conditions": pressure_conditions(

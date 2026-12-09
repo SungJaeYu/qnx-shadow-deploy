@@ -347,6 +347,7 @@ function loadContents(text) {
   $("connection").textContent = "Recorded run loaded"; $("download").disabled = false;
 }
 // A static build lists recorded target runs that open without a local server.
+// Case selections and opened files share one counter; only the latest may render.
 let caseRequest = 0;
 function clearCase() {
   // Evidence shown for a listed case must never remain beside another recording.
@@ -360,12 +361,18 @@ function clearCase() {
 }
 $("recording").addEventListener("change", async event => {
   const file = event.target.files[0]; if (!file || running || watchingBoard) return;
-  if (document.body.dataset.staticCatalog) clearCase();
+  if (document.body.dataset.staticCatalog) clearCase(); else ++caseRequest;
+  const request = caseRequest;
   reset(); event.target.value = ""; $("board-status").hidden = true;
   try {
     if (file.size > 10 * 1024 * 1024) throw new Error("Recordings must be smaller than 10 MB.");
-    loadContents(await file.text());
-  } catch (error) { failure(error.message); $("connection").textContent = "Invalid recording"; }
+    const contents = await file.text();
+    if (request !== caseRequest) return;
+    loadContents(contents);
+  } catch (error) {
+    if (request !== caseRequest) return;
+    failure(error.message); $("connection").textContent = "Invalid recording";
+  }
 });
 async function fetchText(url) {
   const response = await fetch(url, {cache: "no-store"});
@@ -388,6 +395,8 @@ async function openCase(item) {
   clearCase();
   const request = caseRequest;
   for (const button of document.querySelectorAll("#cases button")) button.setAttribute("aria-pressed", String(button.dataset.id === item.id));
+  // Hide the previous run while this one loads, so a failure cannot leave it on screen.
+  reset(); $("demo-workspace").hidden = true;
   $("connection").textContent = "Loading recording";
   let recording, report;
   try {
