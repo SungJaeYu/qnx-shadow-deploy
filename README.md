@@ -4,7 +4,7 @@ QNX ShadowDeploy helps embedded teams evaluate a software update on a running de
 
 **[Watch the 2:33 QNX demo](https://youtu.be/FLvYFK48N_U)** · [Inspect a rejected update at 1:38](https://youtu.be/FLvYFK48N_U?t=98) · [See the standby deliver the same sample at 2:08](https://youtu.be/FLvYFK48N_U?t=128)
 
-**[Open two recorded Raspberry Pi 4B runs in your browser](https://sungjaeyu.github.io/qnx-shadow-deploy/)**, no installation needed: a candidate rejected during validation, and a candidate that fails after taking over. Each shows its run conditions and the independent receiver result.
+**[Compare three recorded QNX runs in your browser](https://sungjaeyu.github.io/qnx-shadow-deploy/)**, with no installation required. Start with the two pressure runs on a Raspberry Pi 4B. Both use the same inputs and filters. The original policy rejects the candidate at sample 7. With both rules set to `record_only`, ShadowDeploy logs the differences and marks the candidate eligible at sample 8. The baseline supplies all 12 outputs on time in each run. The separate rollback recording shows an actual handover: the candidate takes over at sample 21, disconnects at sample 41, and the baseline supplies that same sample. The independent receiver gets all 100 outputs on time.
 
 ## Run the host demo
 
